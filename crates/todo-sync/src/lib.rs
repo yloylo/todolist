@@ -12,8 +12,10 @@
 //! is never created twice. See [`Inbox::send_text`].
 
 mod parse;
+pub mod timeline;
 
 pub use parse::{parse_timeline_event, InboxEvent, MessageEvent, TaskEvent};
+pub use timeline::{Change, ChatMessage, Reply, Timeline};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,6 +68,9 @@ pub struct Inbox {
     data_dir: PathBuf,
     events: broadcast::Sender<InboxEvent>,
     room: Arc<tokio::sync::OnceCell<Room>>,
+    online: Arc<tokio::sync::watch::Sender<bool>>,
+    listening: Arc<std::sync::atomic::AtomicBool>,
+    create_room: bool,
 }
 
 impl Inbox {
@@ -84,7 +89,16 @@ impl Inbox {
 
     fn wrap(client: Client, data_dir: &Path) -> Self {
         let (events, _) = broadcast::channel(256);
-        Inbox { client, data_dir: data_dir.to_path_buf(), events, room: Arc::new(tokio::sync::OnceCell::new()) }
+        let (online, _) = tokio::sync::watch::channel(false);
+        Inbox {
+            client,
+            data_dir: data_dir.to_path_buf(),
+            events,
+            room: Arc::new(tokio::sync::OnceCell::new()),
+            online: Arc::new(online),
+            listening: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            create_room: true,
+        }
     }
 
     /// Logs in with a password and saves the session in `data_dir`.
@@ -131,6 +145,25 @@ impl Inbox {
         self.events.subscribe()
     }
 
+    /// For a bot account: never make a room, only use the one it was invited to.
+    pub fn without_room_creation(mut self) -> Self {
+        self.create_room = false;
+        self
+    }
+
+    /// Accepts all pending room invites. Used by the agents' bot account.
+    pub async fn join_invites(&self) -> Result<usize> {
+        let mut n = 0;
+        for room in self.client.invited_rooms() {
+            room.join().await?;
+            n += 1;
+        }
+        if n > 0 {
+            self.sync_once().await?;
+        }
+        Ok(n)
+    }
+
     /// Finds the Inbox room, or makes it on first use.
     ///
     /// Call after at least one sync (see [`Inbox::sync_once`]) so known rooms are loaded.
@@ -141,6 +174,9 @@ impl Inbox {
                     if room.get_state_event(StateEventType::from(INBOX_STATE_TYPE), "").await?.is_some() {
                         return Ok(room);
                     }
+                }
+                if !self.create_room {
+                    return Err(SyncError::Other("no Inbox room yet: invite this account to your Inbox room".into()));
                 }
                 self.create_room().await
             })
@@ -170,31 +206,61 @@ impl Inbox {
         Ok(())
     }
 
-    /// Syncs until the client stops, and sends Inbox events to subscribers.
+    /// True while sync works. Changes when the network drops or comes back.
+    pub fn online(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.online.subscribe()
+    }
+
+    /// Syncs forever and sends Inbox events to subscribers. Retries with a
+    /// growing pause (up to one minute) when the network is down.
     ///
-    /// On a phone, call this only while the app is in the foreground. In the
+    /// On a phone, run this only while the app is in the foreground. In the
     /// background a push notification wakes the app instead (no open socket).
     pub async fn run(&self) -> Result<()> {
         let room_id = self.room().await?.room_id().to_owned();
-        let tx = self.events.clone();
-        let me = self.user_id();
-        self.client.add_event_handler(move |ev: Raw<AnySyncTimelineEvent>, room: Room| {
-            let tx = tx.clone();
-            let me = me.clone();
-            let room_id = room_id.clone();
-            async move {
-                if room.room_id() != room_id {
-                    return;
-                }
-                if let Ok(json) = ev.deserialize_as::<serde_json::Value>() {
-                    if let Some(e) = parse_timeline_event(&json, &me) {
-                        let _ = tx.send(e);
+        if !self.listening.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let tx = self.events.clone();
+            let me = self.user_id();
+            self.client.add_event_handler(move |ev: Raw<AnySyncTimelineEvent>, room: Room| {
+                let tx = tx.clone();
+                let me = me.clone();
+                let room_id = room_id.clone();
+                async move {
+                    if room.room_id() != room_id {
+                        return;
+                    }
+                    if let Ok(json) = ev.deserialize_as::<serde_json::Value>() {
+                        if let Some(e) = parse_timeline_event(&json, &me) {
+                            let _ = tx.send(e);
+                        }
                     }
                 }
+            });
+        }
+        let mut pause = std::time::Duration::from_secs(1);
+        loop {
+            let online = self.online.clone();
+            let result = self
+                .client
+                .sync_with_callback(SyncSettings::default(), move |_| {
+                    let online = online.clone();
+                    async move {
+                        online.send_if_modified(|v| !std::mem::replace(v, true));
+                        matrix_sdk::LoopCtrl::Continue
+                    }
+                })
+                .await;
+            let was_online = *self.online.borrow();
+            self.online.send_if_modified(|v| std::mem::replace(v, false));
+            if was_online {
+                pause = std::time::Duration::from_secs(1);
             }
-        });
-        self.client.sync(SyncSettings::default()).await?;
-        Ok(())
+            if let Err(e) = result {
+                tracing::warn!("sync failed, retrying in {pause:?}: {e}");
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(std::time::Duration::from_secs(60));
+        }
     }
 
     /// Reads the whole room history, oldest first. Used to rebuild the board.

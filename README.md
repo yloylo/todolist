@@ -1,0 +1,137 @@
+# To-Do Chat
+
+Text a task like you text a friend. It lands on a kanban board, synced between your Mac and your Android phone with [Matrix](https://matrix.org).
+
+- 💬 **Chat in, board out.** "buy oat milk and eggs tomorrow" becomes two tasks in To Do.
+- ✅ **Say it is done.** "done with the eggs" moves the task to Done, with a small celebration.
+- 🖼️ **Photos.** Send a photo with a caption. The photo goes onto the task card.
+- 🔄 **Synced and private.** One Matrix account, one end-to-end encrypted room.
+- 🔋 **Light.** The AI model is optional, loads only while it reads a message, and frees its memory 30 seconds later.
+- 🤖 **Agents.** An MCP server lets AI agents add and move tasks.
+
+## How it works
+
+```
+ Mac app ─┐                                 ┌─ Android app
+          │   Matrix room "Inbox" (E2EE)    │
+          ├── m.room.message  (your chat) ──┤
+          └── app.todochat.task (board) ────┘
+                        │
+                  todochat-mcp (agents, own bot account)
+```
+
+- **One account, two devices.** Your Mac and your phone log in to the same Matrix account. Matrix syncs everything.
+- **The sending device parses.** Only the device that sent a message turns it into tasks. So a task is never added twice.
+- **The board is a log.** Each board change is a small `app.todochat.task` event. Every device replays the events and gets the same board.
+- **Replies are not messages.** "Added 2 tasks" under your message is built from the task events, so the room stays clean.
+
+## Repository layout
+
+| Folder | What it is |
+| --- | --- |
+| `crates/todo-core` | Task model, board, event format, and the **Lite** parser (rules, no model). |
+| `crates/todo-llm` | Optional on-device AI parser. `LazyModel` loads on demand and unloads when idle. Feature `llama` adds llama.cpp. |
+| `crates/todo-sync` | Matrix: login, the Inbox room, messages, photos, board events, and the shared timeline. |
+| `crates/todo-mcp` | `todochat-mcp`, the MCP server for agents. |
+| `app/ui` | The app screens (HTML, CSS, JS). Open `index.html` in a browser for a demo mode. |
+| `app/src-tauri` | The Tauri 2 app for macOS and Android. |
+
+## Try the UI without building anything
+
+Open `app/ui/index.html` in a browser. It runs in demo mode with sample tasks. Nothing is synced.
+
+## Run the tests
+
+```bash
+cargo test --workspace
+```
+
+## Build the Mac app
+
+You need Rust, Node 20+, and Xcode Command Line Tools.
+
+```bash
+cd app
+npm install
+npm run dev
+```
+
+For a release build:
+
+```bash
+npm run build
+```
+
+To include the on-device AI model support:
+
+```bash
+npm run build:smart
+```
+
+## Build the Android app
+
+You need Android Studio with the NDK, and these Rust targets:
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+```
+
+Then, one time:
+
+```bash
+cd app
+npm run android:init
+```
+
+And to build an APK:
+
+```bash
+npm run android:build
+```
+
+The default Android build is the **Lite** build: no model inside, so the app stays small. Your Mac (with the smart build) can do the AI work.
+
+## The AI model (optional)
+
+- Put a small GGUF model at `<app data folder>/models/model.gguf`, then turn on **Settings › AI and battery › Smart parsing**.
+- Good small choices: Qwen3 0.6B or Gemma 3 270M/1B, quantized to Q4. They are about 200 MB to 800 MB.
+- The model output is forced into JSON with a grammar. If the model fails, the Lite rules are used.
+- Battery: no model, thread or timer exists while you are not sending messages.
+
+## Let AI agents add tasks (MCP)
+
+1. Make a second Matrix account for agents, for example `@mytodo-bot:matrix.org`.
+2. Invite it to your Inbox room (from the app you use for Matrix, for example Element). `todochat-mcp` accepts the invite by itself.
+3. Log it in once:
+
+   ```bash
+   TODOCHAT_PASSWORD='bot password' todochat-mcp login --homeserver matrix.org --user @mytodo-bot:matrix.org
+   ```
+
+4. Add the server to your agent's MCP config:
+
+   ```json
+   { "mcpServers": { "todochat": { "command": "todochat-mcp", "args": ["serve"] } } }
+   ```
+
+Tools: `add_task`, `list_tasks`, `move_task`, `complete_task`.
+
+To try it without Matrix: `todochat-mcp serve --local board.json`.
+
+## Status and next steps
+
+Works now:
+
+- Lite parser: lists, dates, times, priority, "done with…"
+- Board replay, custom tile colors, drag and drop, done animation
+- Matrix login, encrypted Inbox room, text and photo messages, live sync with retry
+- MCP server (local file or Matrix)
+- On-device model support (llama.cpp) behind a feature flag
+
+Not done yet:
+
+- In-app model download (today you copy the file by hand)
+- Push notifications on Android (today the app syncs while it is open)
+- Room key backup, so a brand-new device can read old encrypted history
+- "Mac improves Lite tasks": when the phone uses Lite rules, the Mac could refine the task later
+- Signed and notarized release builds

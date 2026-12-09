@@ -51,8 +51,12 @@ async fn main() -> anyhow::Result<()> {
             let hs = arg(&args, "--homeserver").context("--homeserver is required")?;
             let user = arg(&args, "--user").context("--user is required")?;
             let password = std::env::var("TODOCHAT_PASSWORD").context("set TODOCHAT_PASSWORD")?;
-            let inbox = Inbox::login(&hs, &user, &password, "todochat-mcp", &data_dir).await?;
+            let inbox = Inbox::login(&hs, &user, &password, "todochat-mcp", &data_dir).await?.without_room_creation();
             inbox.sync_once().await?;
+            let joined = inbox.join_invites().await?;
+            if joined > 0 {
+                eprintln!("Accepted {joined} room invite(s).");
+            }
             let room = inbox.room().await?;
             eprintln!("Logged in as {}. Inbox room: {}", inbox.user_id(), room.room_id());
             Ok(())
@@ -60,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         Some("serve") | None => match arg(&args, "--local") {
             Some(file) => serve(LocalBackend::open(Path::new(&file))?).await,
             None => {
-                let inbox = Inbox::restore(&data_dir).await?.context("not logged in: run `todochat-mcp login` first")?;
+                let inbox = Inbox::restore(&data_dir).await?.context("not logged in: run `todochat-mcp login` first")?.without_room_creation();
                 serve(MatrixBackend::start(inbox).await?).await
             }
         },
@@ -135,6 +139,7 @@ struct MatrixBackend {
 impl MatrixBackend {
     async fn start(inbox: Inbox) -> anyhow::Result<Self> {
         inbox.sync_once().await?;
+        inbox.join_invites().await?;
         let board = Arc::new(Mutex::new(Board::new()));
         for ev in inbox.history(20_000).await? {
             if let InboxEvent::Task(t) = ev {

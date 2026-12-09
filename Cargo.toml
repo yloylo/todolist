@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/todo-core", "crates/todo-llm", "crates/todo-sync", "crates/todo-mcp"]
+# The app is its own workspace: it needs GUI system libraries to build.
+exclude = ["app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

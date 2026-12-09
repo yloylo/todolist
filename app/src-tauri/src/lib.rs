@@ -1,0 +1,402 @@
+#![recursion_limit = "256"]
+//! The To-Do Chat app (macOS, Android, and Linux/Windows for free).
+//!
+//! The UI in `app/ui` talks to these commands. All real work lives in the
+//! shared crates: `todo-core` (board + parser), `todo-sync` (Matrix) and
+//! `todo-llm` (optional on-device model).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use todo_core::{plan, Column, ImageRef, LiteParser, MessageParser, Origin, PlanContext, PlanNote, Task, TaskOp, TaskPatch};
+use todo_sync::{Change, ChatMessage, Inbox, InboxEvent, MessageEvent, Timeline};
+
+type Parser = Arc<dyn MessageParser + Send + Sync>;
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Prefs {
+    smart: bool,
+}
+
+struct AppState {
+    data_dir: PathBuf,
+    inbox: tokio::sync::RwLock<Option<Inbox>>,
+    timeline: Arc<Mutex<Timeline>>,
+    prefs: Mutex<Prefs>,
+    #[cfg_attr(not(feature = "smart"), allow(dead_code))]
+    smart_parser: OnceLock<Parser>,
+}
+
+impl AppState {
+    fn prefs_file(&self) -> PathBuf {
+        self.data_dir.join("prefs.json")
+    }
+
+    fn model_file(&self) -> PathBuf {
+        self.data_dir.join("models").join("model.gguf")
+    }
+
+    async fn inbox(&self) -> CmdResult<Inbox> {
+        self.inbox.read().await.clone().ok_or_else(|| "Not logged in".to_string())
+    }
+
+    /// The smart parser if it is on, built in, and the model is downloaded.
+    /// Otherwise the lite rules. The model itself loads only while parsing.
+    fn parser(&self) -> Parser {
+        let smart = self.prefs.lock().unwrap().smart;
+        if smart && cfg!(feature = "smart") && self.model_file().exists() {
+            #[cfg(feature = "smart")]
+            {
+                let path = self.model_file();
+                return self
+                    .smart_parser
+                    .get_or_init(|| {
+                        let loader = todo_llm::llama::LlamaLoader::new(path);
+                        let model = todo_llm::LazyModel::new(loader, std::time::Duration::from_secs(30));
+                        Arc::new(todo_llm::LlmParser::new(model))
+                    })
+                    .clone();
+            }
+        }
+        Arc::new(LiteParser)
+    }
+
+    fn status(&self, inbox: Option<&Inbox>) -> Status {
+        let prefs = self.prefs.lock().unwrap().clone();
+        Status {
+            logged_in: inbox.is_some(),
+            user: inbox.map(|i| i.user_id()),
+            device: inbox.and_then(|i| i.client().device_id().map(|d| format!("{} ({d})", device_name()))),
+            smart: Smart { enabled: prefs.smart, available: cfg!(feature = "smart") && self.model_file().exists(), built_in: cfg!(feature = "smart") },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Smart {
+    enabled: bool,
+    available: bool,
+    built_in: bool,
+}
+
+#[derive(Serialize)]
+struct Status {
+    logged_in: bool,
+    user: Option<String>,
+    device: Option<String>,
+    smart: Smart,
+}
+
+#[derive(Serialize)]
+struct LoadResult {
+    messages: Vec<ChatMessage>,
+    tasks: Vec<Task>,
+}
+
+#[derive(Clone, Serialize)]
+struct Completed {
+    id: String,
+    title: String,
+}
+
+#[derive(Clone, Serialize)]
+struct SyncState {
+    online: bool,
+}
+
+fn device_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "Mac",
+        "android" => "Android phone",
+        "ios" => "iPhone",
+        "windows" => "Windows PC",
+        _ => "Linux PC",
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Sends UI updates. The board goes before "completed" so the animation
+/// plays on the new layout.
+fn emit_changes(app: &AppHandle, timeline: &Mutex<Timeline>, changes: Vec<Change>) {
+    let mut board = false;
+    let mut completed = Vec::new();
+    for c in changes {
+        match c {
+            Change::Message(m) => {
+                let _ = app.emit("chat", m);
+            }
+            Change::Board => board = true,
+            Change::Completed { id, title } => completed.push(Completed { id, title }),
+        }
+    }
+    if board {
+        let tasks: Vec<Task> = timeline.lock().unwrap().board.all().into_iter().cloned().collect();
+        let _ = app.emit("board", tasks);
+    }
+    for c in completed {
+        let _ = app.emit("completed", c);
+    }
+}
+
+/// After login or restore: load history, then keep syncing in the background.
+async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    inbox.sync_once().await.map_err(err)?;
+    let history = inbox.history(20_000).await.map_err(err)?;
+    {
+        let mut tl = Timeline::new();
+        for ev in &history {
+            tl.apply(ev);
+        }
+        *state.timeline.lock().unwrap() = tl;
+    }
+    *state.inbox.write().await = Some(inbox.clone());
+
+    let mut rx = inbox.subscribe();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let state = app2.state::<AppState>();
+                    let changes = state.timeline.lock().unwrap().apply(&ev);
+                    emit_changes(&app2, &state.timeline, changes);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    let mut online = inbox.online();
+    let app3 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let _ = app3.emit("sync", SyncState { online: *online.borrow() });
+            if online.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        let _ = inbox.run().await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn status(state: State<'_, AppState>) -> CmdResult<Status> {
+    let inbox = state.inbox.read().await.clone();
+    Ok(state.status(inbox.as_ref()))
+}
+
+#[tauri::command]
+async fn login(app: AppHandle, state: State<'_, AppState>, homeserver: String, user: String, password: String) -> CmdResult<Status> {
+    let dir = state.data_dir.join("matrix");
+    let inbox = Inbox::login(&homeserver, &user, &password, device_name(), &dir).await.map_err(err)?;
+    start_session(app, inbox.clone()).await?;
+    Ok(state.status(Some(&inbox)))
+}
+
+#[tauri::command]
+async fn logout(state: State<'_, AppState>) -> CmdResult<()> {
+    if let Some(inbox) = state.inbox.write().await.take() {
+        inbox.logout().await.map_err(err)?;
+    }
+    *state.timeline.lock().unwrap() = Timeline::new();
+    Ok(())
+}
+
+#[tauri::command]
+async fn load(state: State<'_, AppState>) -> CmdResult<LoadResult> {
+    let tl = state.timeline.lock().unwrap();
+    Ok(LoadResult { messages: tl.messages().to_vec(), tasks: tl.board.all().into_iter().cloned().collect() })
+}
+
+/// Parses a message this device just sent and posts the board changes.
+async fn process(app: &AppHandle, state: &AppState, inbox: &Inbox, event_id: String, text: String, image: Option<ImageRef>) -> CmdResult<()> {
+    let parser = state.parser();
+    let now = chrono::Local::now().naive_local();
+    let out = tauri::async_runtime::spawn_blocking(move || parser.parse(&text, now)).await.map_err(err)?;
+    let p = {
+        let tl = state.timeline.lock().unwrap();
+        plan(&tl.board, &out, &PlanContext { origin: Origin::Chat, source_event: Some(event_id.clone()), image })
+    };
+    let ids = if p.ops.is_empty() { Vec::new() } else { inbox.send_ops(p.ops.clone()).await.map_err(err)? };
+    let me = inbox.user_id();
+    let mut changes = Vec::new();
+    {
+        let mut tl = state.timeline.lock().unwrap();
+        for (id, op) in ids.iter().zip(p.ops) {
+            changes.extend(tl.apply_local(id.as_str(), &me, op));
+        }
+        let missing = p.notes.into_iter().map(|PlanNote::NotFound { query }| query).collect();
+        changes.extend(tl.note_not_found(&event_id, missing));
+    }
+    emit_changes(app, &state.timeline, changes);
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_text(app: AppHandle, state: State<'_, AppState>, text: String) -> CmdResult<()> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Ok(());
+    }
+    let inbox = state.inbox().await?;
+    let event_id = inbox.send_text(&text).await.map_err(err)?.to_string();
+    let ev = InboxEvent::Message(MessageEvent {
+        event_id: event_id.clone(),
+        sender: inbox.user_id(),
+        own: true,
+        body: text.clone(),
+        image: None,
+        ts: now_ms(),
+    });
+    let changes = state.timeline.lock().unwrap().apply(&ev);
+    emit_changes(&app, &state.timeline, changes);
+    process(&app, &state, &inbox, event_id, text, None).await
+}
+
+#[tauri::command]
+async fn send_image(app: AppHandle, state: State<'_, AppState>, name: String, mime: String, bytes_b64: String, caption: Option<String>) -> CmdResult<()> {
+    if !mime.starts_with("image/") {
+        return Err("Only images can be attached".into());
+    }
+    let data = base64::engine::general_purpose::STANDARD.decode(bytes_b64).map_err(err)?;
+    if data.len() > 25 * 1024 * 1024 {
+        return Err("Image is too big (25 MB max)".into());
+    }
+    let inbox = state.inbox().await?;
+    let caption = caption.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    let (event_id, image) = inbox.send_image(&name, &mime, data, caption.as_deref()).await.map_err(err)?;
+    let event_id = event_id.to_string();
+    let ev = InboxEvent::Message(MessageEvent {
+        event_id: event_id.clone(),
+        sender: inbox.user_id(),
+        own: true,
+        body: caption.clone().unwrap_or_default(),
+        image: image.clone(),
+        ts: now_ms(),
+    });
+    let changes = state.timeline.lock().unwrap().apply(&ev);
+    emit_changes(&app, &state.timeline, changes);
+    match caption {
+        Some(text) => process(&app, &state, &inbox, event_id, text, image).await,
+        None => Ok(()),
+    }
+}
+
+async fn send_op(app: &AppHandle, state: &AppState, op: TaskOp) -> CmdResult<()> {
+    let inbox = state.inbox().await?;
+    let ids = inbox.send_ops([op.clone()]).await.map_err(err)?;
+    let changes = state.timeline.lock().unwrap().apply_local(ids[0].as_str(), &inbox.user_id(), op);
+    emit_changes(app, &state.timeline, changes);
+    Ok(())
+}
+
+#[tauri::command]
+async fn move_task(app: AppHandle, state: State<'_, AppState>, id: String, column: Column) -> CmdResult<()> {
+    send_op(&app, &state, TaskOp::Move { id, column, order: None, source_event: None }).await
+}
+
+#[tauri::command]
+async fn set_color(app: AppHandle, state: State<'_, AppState>, id: String, color: Option<String>) -> CmdResult<()> {
+    if color.as_deref().is_some_and(|c| !todo_core::task::is_hex_color(c)) {
+        return Err("Color must look like #RRGGBB".into());
+    }
+    let patch = TaskPatch { color: Some(color), ..Default::default() };
+    send_op(&app, &state, TaskOp::Update { id, patch }).await
+}
+
+/// Downloads (and decrypts) an image and returns it as a data URL.
+#[tauri::command]
+async fn image(state: State<'_, AppState>, mxc: String) -> CmdResult<String> {
+    let found = {
+        let tl = state.timeline.lock().unwrap();
+        tl.messages()
+            .iter()
+            .filter_map(|m| m.image.clone())
+            .chain(tl.board.all().into_iter().filter_map(|t| t.image.clone()))
+            .find(|i| i.mxc == mxc)
+    };
+    let image = found.ok_or("Unknown image")?;
+    let inbox = state.inbox().await?;
+    let bytes = inbox.download_image(&image).await.map_err(err)?;
+    let mime = match bytes.get(..4) {
+        Some([0x89, b'P', b'N', b'G']) => "image/png",
+        Some([b'G', b'I', b'F', _]) => "image/gif",
+        Some([b'R', b'I', b'F', b'F']) => "image/webp",
+        _ => "image/jpeg",
+    };
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+async fn set_smart(state: State<'_, AppState>, enabled: bool) -> CmdResult<Status> {
+    {
+        let mut prefs = state.prefs.lock().unwrap();
+        prefs.smart = enabled;
+        std::fs::create_dir_all(&state.data_dir).map_err(err)?;
+        std::fs::write(state.prefs_file(), serde_json::to_vec(&*prefs).map_err(err)?).map_err(err)?;
+    }
+    let inbox = state.inbox.read().await.clone();
+    Ok(state.status(inbox.as_ref()))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let prefs: Prefs = std::fs::read(data_dir.join("prefs.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            app.manage(AppState {
+                data_dir: data_dir.clone(),
+                inbox: tokio::sync::RwLock::new(None),
+                timeline: Arc::new(Mutex::new(Timeline::new())),
+                prefs: Mutex::new(prefs),
+                smart_parser: OnceLock::new(),
+            });
+            // Log in again from the saved session, without blocking the window.
+            let handle = app.handle().clone();
+            tauri::async_runtime::block_on(async move {
+                if let Ok(Some(inbox)) = Inbox::restore(&data_dir.join("matrix")).await {
+                    let h = handle.clone();
+                    // Mark as logged in now; history loads in the background.
+                    *h.state::<AppState>().inbox.write().await = Some(inbox.clone());
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = start_session(h.clone(), inbox).await {
+                            tracing::warn!("session start failed: {e}");
+                            let _ = h.emit("sync", SyncState { online: false });
+                        } else {
+                            let state = h.state::<AppState>();
+                            let changes = vec![Change::Board];
+                            emit_changes(&h, &state.timeline, changes);
+                            let msgs = state.timeline.lock().unwrap().messages().to_vec();
+                            for m in msgs {
+                                let _ = h.emit("chat", m);
+                            }
+                        }
+                    });
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart])
+        .run(tauri::generate_context!())
+        .expect("error while running To-Do Chat");
+}

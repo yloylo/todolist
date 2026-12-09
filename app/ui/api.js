@@ -88,7 +88,7 @@
       (p.done || []).forEach((q) => {
         const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
         const t = tasks.find((t) => t.column !== 'done' && words.some((w) => t.title.toLowerCase().includes(w)));
-        if (t) { t.column = 'done'; t.order = nextOrder('done'); reply.moved.push({ title: t.title, column: 'done' }); emit('completed', { id: t.id, title: t.title }); }
+        if (t) { t.column = 'done'; t.order = nextOrder('done'); reply.moved.push({ title: t.title, column: 'done' }); setTimeout(() => emit('completed', { id: t.id, title: t.title }), 0); }
         else reply.not_found.push(q);
       });
       m.reply = reply;
@@ -117,8 +117,8 @@
       const was = t.column;
       t.column = column;
       t.order = nextOrder(column);
-      if (column === 'done' && was !== 'done') emit('completed', { id: t.id, title: t.title });
       board();
+      if (column === 'done' && was !== 'done') emit('completed', { id: t.id, title: t.title });
     },
     setColor: async (tid, color) => { const t = tasks.find((x) => x.id === tid); if (t) { t.color = color || undefined; board(); } },
     image: async (mxc) => mxc,

@@ -74,7 +74,7 @@
     }
     (r.moved || []).forEach((m) => {
       const col = COLS.find((c) => c[0] === m.column)?.[1] || m.column;
-      out += `<div class="reply small">Moved&nbsp;<b>${esc(m.title)}</b>&nbsp;to ${col}</div>`;
+      out += `<div class="reply small">Moved <b>${esc(m.title)}</b> to ${col}</div>`;
     });
     (r.not_found || []).forEach((q) => { out += `<div class="reply small">No open task matches "${esc(q)}"</div>`; });
     return out;
@@ -163,7 +163,7 @@
       col.appendChild(burst);
       setTimeout(() => burst.remove(), 1300);
     }
-    const doneToday = state.tasks.filter((t) => t.column === 'done').length;
+    const doneToday = Math.max(1, state.tasks.filter((t) => t.column === 'done').length);
     const toast = $('#toast');
     toast.hidden = true;
     void toast.offsetWidth; // restart the animation
@@ -248,6 +248,7 @@
     $('#toggle-board').setAttribute('aria-pressed', String(state.prefs.board));
   }
   $('#toggle-board').addEventListener('click', () => { state.prefs.board = !state.prefs.board; savePrefs(); applyBoardPref(); });
+  $('#close-board').addEventListener('click', () => { state.prefs.board = false; savePrefs(); applyBoardPref(); });
 
   // ---------- Composer ----------
   const input = $('#text');
@@ -309,9 +310,11 @@
     $('#sync-device').textContent = st.device || '–';
     const smart = st.smart || {};
     setSwitch($('#smart'), smart.enabled);
-    $('#model-status').textContent = smart.enabled
-      ? (smart.available ? 'On. Uses the small model on this device, with the lite rules as backup.' : 'On, but the model file is not downloaded yet. Lite rules are used until it is.')
-      : 'Off. Lite rules read dates, times and "urgent" with no model.';
+    $('#model-status').textContent = smart.built_in === false
+      ? 'This is the Lite build, with no AI model. Lite rules read dates, times and "urgent".'
+      : smart.enabled
+        ? (smart.available ? 'On. Uses the small model on this device, with the lite rules as backup.' : 'On, but the model file is not downloaded yet. Lite rules are used until it is.')
+        : 'Off. Lite rules read dates, times and "urgent" with no model.';
   }
   $('#smart').addEventListener('click', async () => {
     const on = $('#smart').getAttribute('aria-checked') !== 'true';

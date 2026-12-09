@@ -9,6 +9,7 @@ description = "Matrix sync for To-Do Chat: login, the encrypted Inbox room, chat
 todo-core = { path = "../todo-core" }
 matrix-sdk = { version = "0.20", features = ["bundled-sqlite"] }
 serde.workspace = true
+chrono.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 thiserror.workspace = true

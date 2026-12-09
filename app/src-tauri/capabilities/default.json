@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the To-Do Chat window may do.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
