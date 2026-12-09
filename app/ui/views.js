@@ -20,7 +20,7 @@ window.TodoViews = function (ctx) {
   const DEFAULT_DESK = { zones: [
     { id: 'pile', name: '📥 The pile', w: 0.36, role: 'pile', color: '#C3B5FF' },
     { id: 'desk', name: '🖐️ On my desk', w: 0.53, role: 'work', color: '#FFE27A' },
-    { id: 'tray', name: '📤 Done', w: 0.11, role: 'tray', color: 'accent' },
+    { id: 'tray', name: '📤 Done', w: 0.11, role: 'tray', color: '#C6FF3D' },
   ] };
   let editDesk = false;
   const ZONE_HINT = { pile: 'New things land here.', work: 'Slide right as you get further.' };
@@ -41,7 +41,7 @@ window.TodoViews = function (ctx) {
         id, role,
         name: typeof z.name === 'string' && z.name.trim() ? z.name : (DEFAULT_DESK.zones.find((d) => d.role === role) || DEFAULT_DESK.zones[1]).name,
         w: Number.isFinite(w) && w > 0.01 ? Math.min(w, 5) : ROLE_W[role],
-        color: z.color === 'accent' || /^#[0-9a-fA-F]{6}$/.test(z.color || '') ? z.color : (DEFAULT_DESK.zones.find((d) => d.role === role) || {}).color || '#FFE27A',
+        color: z.color === 'accent' ? '#C6FF3D' : /^#[0-9a-fA-F]{6}$/.test(z.color || '') ? z.color : (DEFAULT_DESK.zones.find((d) => d.role === role) || {}).color || '#FFE27A',
       };
     });
     // One pile at most (first), one tray (last), and at least one work area.
@@ -52,9 +52,20 @@ window.TodoViews = function (ctx) {
     zones = [...(pile ? [pile] : []), ...works, tray];
     return zones;
   }
+  let repairedFrom = null;
   function deskZones() {
     const l = state.layouts && state.layouts.desk;
     const zones = (l && cleanZones(l.zones)) || DEFAULT_DESK.zones;
+    if (l && !editDesk) {
+      const raw = JSON.stringify(l);
+      const fixed = { ...l, zones: zones.map(({ id, name, w, role, color }) => ({ id, name, w: +(+w).toFixed(4), role, color })) };
+      const broken = !Array.isArray(l.zones) || l.zones.length !== zones.length
+        || l.zones.some((z, i) => !z || +z.w !== fixed.zones[i].w || z.color !== fixed.zones[i].color || z.role !== fixed.zones[i].role || z.id !== fixed.zones[i].id);
+      if (broken && repairedFrom !== raw) {
+        repairedFrom = raw;
+        setTimeout(() => api.setLayout('desk', fixed).catch(() => {}), 0);
+      }
+    }
     const total = zones.reduce((n, z) => n + (+z.w || 0), 0) || 1;
     let x = 0;
     return zones.map((z) => { const w = (+z.w || 0) / total; const out = { ...z, x, w }; x += w; return out; });
