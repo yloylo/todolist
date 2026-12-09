@@ -1,6 +1,6 @@
 //! Board state, rebuilt by replaying task events in timeline order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
@@ -11,6 +11,13 @@ use crate::task::{is_hex_color, Column, Kind, Task, TaskId};
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Board {
     tasks: HashMap<TaskId, Task>,
+    /// Shared view layouts (House rooms…), by view name.
+    pub layouts: BTreeMap<String, serde_json::Value>,
+}
+
+/// Names of views that may store places and layouts: short and simple.
+fn view_name_ok(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 24 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// What an applied event did. The UI uses this to play the "done" animation.
@@ -20,6 +27,8 @@ pub enum Applied {
     Updated(TaskId),
     Moved { id: TaskId, from: Column, to: Column },
     Deleted(TaskId),
+    /// A view layout changed.
+    Layout(String),
     /// The event was ignored (unknown task, duplicate create, bad data).
     Ignored,
 }
@@ -86,6 +95,15 @@ impl Board {
                 if let Some(archived) = patch.archived {
                     t.archived = archived;
                 }
+                if let Some(p) = patch.progress {
+                    t.progress = p.min(100);
+                }
+                if let Some(p) = &patch.place {
+                    let [x, y] = p.at;
+                    if view_name_ok(&p.view) && x.is_finite() && y.is_finite() {
+                        t.places.insert(p.view.clone(), [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)]);
+                    }
+                }
                 Applied::Updated(id.clone())
             }
             TaskOp::Move { id, column, order, .. } => {
@@ -95,6 +113,14 @@ impl Board {
                 t.column = *column;
                 t.order = next;
                 Applied::Moved { id: id.clone(), from, to: *column }
+            }
+            TaskOp::Layout { view, layout } => {
+                // Keep layouts small: they are replayed on every device.
+                if !view_name_ok(view) || layout.to_string().len() > 32 * 1024 {
+                    return Applied::Ignored;
+                }
+                self.layouts.insert(view.clone(), layout.clone());
+                Applied::Layout(view.clone())
             }
             TaskOp::Delete { id } => match self.tasks.remove(id) {
                 Some(_) => Applied::Deleted(id.clone()),
@@ -207,5 +233,26 @@ mod tests {
         create(&mut b, "Buy eggs");
         assert_eq!(b.find_open("the tax form").unwrap().title, "Tax form");
         assert!(b.find_open("walk the dog").is_none());
+    }
+
+    #[test]
+    fn progress_and_places_are_checked() {
+        let mut b = Board::new();
+        let t = crate::task::Task::new("Fix bike");
+        let id = t.id.clone();
+        b.apply(&TaskEventContent::new(TaskOp::Create { task: t }));
+        let place = crate::event::Place { view: "desk".into(), at: [1.5, -0.2] };
+        let patch = crate::event::TaskPatch { progress: Some(250), place: Some(place), ..Default::default() };
+        b.apply(&TaskEventContent::new(TaskOp::Update { id: id.clone(), patch }));
+        let t = b.get(&id).unwrap();
+        assert_eq!(t.progress, 100);
+        assert_eq!(t.places["desk"], [1.0, 0.0]);
+        let bad = crate::event::Place { view: "no spaces".into(), at: [0.5, 0.5] };
+        b.apply(&TaskEventContent::new(TaskOp::Update { id: id.clone(), patch: crate::event::TaskPatch { place: Some(bad), ..Default::default() } }));
+        assert_eq!(b.get(&id).unwrap().places.len(), 1);
+        let rooms = serde_json::json!({"rooms":[{"name":"Office","x":0,"y":0,"w":0.5,"h":0.5}]});
+        let r = b.apply(&TaskEventContent::new(TaskOp::Layout { view: "house".into(), layout: rooms.clone() }));
+        assert_eq!(r, Applied::Layout("house".into()));
+        assert_eq!(b.layouts["house"], rooms);
     }
 }

@@ -20,6 +20,8 @@
       setStyle: (style) => invoke('set_style', { style }),
       setArchived: (id, archived) => invoke('set_archived', { id, archived }),
       setKind: (id, kind) => invoke('set_kind', { id, kind }),
+      placeTask: (id, view, at, progress, column) => invoke('place_task', { id, view, at, progress, column }),
+      setLayout: (view, layout) => invoke('set_layout', { view, layout }),
       on: (name, fn) => listen(name, (e) => fn(e.payload)),
     };
     return;
@@ -27,6 +29,7 @@
 
   // ---------- Demo backend ----------
   const handlers = {};
+  const layouts = {};
   const emit = (name, payload) => (handlers[name] || []).forEach((fn) => fn(payload));
   const iso = (d) => d.toISOString().slice(0, 10);
   const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
@@ -36,8 +39,8 @@
     { id: id(), title: 'Call dentist', column: 'todo', priority: 'high', due: { date: day(2), time: '15:00:00' }, tags: ['health'], order: 1 },
     { id: id(), title: 'Buy oat milk', column: 'todo', priority: 'medium', due: { date: day(1) }, tags: ['errands'], order: 2 },
     { id: id(), title: 'Buy eggs', column: 'todo', priority: 'medium', due: { date: day(1) }, tags: ['errands'], order: 3 },
-    { id: id(), title: 'Write project brief', column: 'doing', priority: 'medium', due: { date: day(0) }, tags: ['work'], color: '#C3B5FF', order: 1 },
-    { id: id(), title: 'Fix bike brakes', column: 'doing', priority: 'low', tags: ['home'], order: 2 },
+    { id: id(), title: 'Write project brief', column: 'doing', priority: 'medium', due: { date: day(0) }, tags: ['work'], color: '#C3B5FF', order: 1, progress: 45 },
+    { id: id(), title: 'Fix bike brakes', column: 'doing', priority: 'low', tags: ['home'], order: 2, progress: 70 },
     { id: id(), title: 'Tax form', column: 'done', priority: 'high', tags: ['finance'], order: 1 },
   ];
   tasks.push(
@@ -96,7 +99,7 @@
     status: async () => ({ logged_in: true, user: '@demo:example.org', device: 'Demo (browser)', smart: { enabled: false, available: false }, style: { ...style } }),
     login: async () => window.api.status(),
     logout: async () => {},
-    load: async () => ({ messages: messages.slice(), tasks: tasks.map((t) => ({ ...t })) }),
+    load: async () => ({ messages: messages.slice(), tasks: tasks.map((t) => ({ ...t })), layouts: { ...layouts } }),
     // Like the app: the UI shows the message first; the send is acked, then
     // the parse finishes a bit later.
     sendText: async (text, localId) => {
@@ -161,6 +164,17 @@
     setSmart: async () => window.api.status(),
     setArchived: async (tid, on) => { const t = tasks.find((x) => x.id === tid); if (t) { t.archived = on; board(); } },
     setKind: async (tid, kind) => { const t = tasks.find((x) => x.id === tid); if (t) { t.kind = kind; board(); } },
+    placeTask: async (tid, view, at, progress, column) => {
+      const t = tasks.find((x) => x.id === tid);
+      if (!t) return;
+      if (view && at) t.places = { ...(t.places || {}), [view]: at };
+      if (progress != null) t.progress = progress;
+      const was = t.column;
+      if (column) { t.column = column; t.order = nextOrder(column); }
+      board();
+      if (column === 'done' && was !== 'done') emit('completed', { id: t.id, title: t.title });
+    },
+    setLayout: async (view, layout) => { layouts[view] = layout; emit('layouts', { ...layouts }); },
     setStyle: async (s) => { style = { ...style, ...s }; return window.api.status(); },
     on: (name, fn) => { (handlers[name] = handlers[name] || []).push(fn); setTimeout(() => name === 'sync' && fn({ online: true }), 300); },
   };

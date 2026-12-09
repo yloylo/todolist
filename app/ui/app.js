@@ -16,8 +16,14 @@
     acks: new Map(), // local message id -> real event id
     shown: new Set(), // replies already on screen (they animate only once)
     status: {},
-    prefs: Object.assign({ accent: '#C6FF3D', celebrate: true, board: true, view: 'kanban', showDone: false }, JSON.parse(localStorage.getItem('prefs') || '{}')),
+    layouts: {},
+    prefs: Object.assign({ accent: '#C6FF3D', celebrate: true, board: true, view: 'desk', showDone: false }, JSON.parse(localStorage.getItem('prefs') || '{}')),
   };
+  // Desk became the default view in v2.
+  if ((state.prefs.v || 1) < 2) { state.prefs.view = 'desk'; state.prefs.v = 2; }
+  let views = null;
+  const V = () => views || (views = window.TodoViews({ state, esc, tileParts, rowHtml, dueLabel, moveTo, api, toast, renderBoard, taskById, live, CHECK }));
+  const FREE = ['desk', 'orbit', 'house'];
   const savePrefs = () => localStorage.setItem('prefs', JSON.stringify(state.prefs));
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -272,8 +278,9 @@
     if (drag && drag.started) { drag.stale = true; return; } // do not pull the tile out from under the finger
     const view = state.prefs.view;
     const box = $('#columns');
-    box.classList.toggle('list-mode', view !== 'kanban');
-    box.innerHTML = view === 'list' ? renderList() : view === 'notes' ? renderNotes() : view === 'archive' ? renderArchive() : renderKanban();
+    box.classList.toggle('list-mode', view !== 'kanban' && !FREE.includes(view));
+    box.classList.toggle('free-mode', FREE.includes(view));
+    box.innerHTML = V().has(view) ? V().render(view) : view === 'list' ? renderList() : view === 'notes' ? renderNotes() : view === 'archive' ? renderArchive() : renderKanban();
     justDone = null; // the pop plays once
     const items = live();
     const open = items.filter((t) => t.column !== 'done').length;
@@ -334,6 +341,7 @@
     if (e.target.closest('[data-fold]')) { state.prefs.showDone = !state.prefs.showDone; savePrefs(); renderBoard(); return; }
     const b = e.target.closest('button');
     if (!b) return;
+    if (V().click(b)) return;
     if (b.dataset.done) moveTo(b.dataset.done, 'done');
     else if (b.dataset.undo) moveTo(b.dataset.undo, 'todo');
     else if (b.dataset.archive) archive(b.dataset.archive, true);
@@ -381,10 +389,11 @@
   const tileSib = (el, dir) => { let s = el && el[dir]; while (s && !s.classList.contains('tile')) s = s[dir]; return s; };
 
   colsBox.addEventListener('pointerdown', (e) => {
+    if (V().roomPointer(e)) return;
     if (e.button !== 0 || e.target.closest('button')) return;
     const tile = e.target.closest('.tile');
-    if (!tile) return;
-    const d = { tile, id: tile.dataset.id, pid: e.pointerId, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, touch: e.pointerType !== 'mouse', started: false, moved: false };
+    if (!tile || tile.closest('.nodrag')) return;
+    const d = { free: tile.closest('.freeboard')?.dataset.view || null, tile, id: tile.dataset.id, pid: e.pointerId, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, touch: e.pointerType !== 'mouse', started: false, moved: false };
     if (d.touch) d.timer = setTimeout(() => { if (drag === d) beginDrag(d); }, 350);
     drag = d;
   });
@@ -409,6 +418,14 @@
 
   function beginDrag(d) {
     d.started = true;
+    if (d.free) {
+      // Free views: the card itself moves; there is no column to slot into.
+      d.sx = d.tile.offsetLeft; d.sy = d.tile.offsetTop;
+      d.tile.classList.add('lifted');
+      document.body.classList.add('dragging-tile');
+      if (d.touch && navigator.vibrate) navigator.vibrate(12);
+      return;
+    }
     const r = d.tile.getBoundingClientRect();
     d.ox = d.x - r.left; d.oy = d.y - r.top;
     d.from = { col: d.tile.closest('[data-col]')?.dataset.col, prev: tileSib(d.tile, 'previousElementSibling')?.dataset.id, next: tileSib(d.tile, 'nextElementSibling')?.dataset.id };
@@ -427,9 +444,17 @@
     d.raf = requestAnimationFrame(loop);
   }
   function placeGhost(d) {
+    if (d.free) { d.tile.style.left = d.sx + d.px - d.x + 'px'; d.tile.style.top = d.sy + d.py - d.y + 'px'; return; }
     if (d.ghost) d.ghost.style.transform = `translate(${d.px - d.ox}px, ${d.py - d.oy}px) rotate(${d.moved ? 2 : 0}deg) scale(1.03)`;
   }
   function hoverDrop(d) {
+    if (d.free) {
+      const under = document.elementFromPoint(d.px, d.py);
+      const zone = under && under.closest('#columns .zone, #columns .room, #columns .core');
+      $$('#columns .drop').forEach((z) => z !== zone && z.classList.remove('drop'));
+      if (zone) zone.classList.add('drop');
+      return;
+    }
     const el = document.elementFromPoint(d.px, d.py);
     const zone = el && el.closest('#columns [data-col]');
     $$('#columns [data-col].drop').forEach((z) => z !== zone && z.classList.remove('drop'));
@@ -464,6 +489,15 @@
     clearTimeout(d.timer);
     drag = null;
     if (!d.started) return;
+    if (d.free) {
+      d.tile.classList.remove('lifted');
+      document.body.classList.remove('dragging-tile');
+      $$('#columns .drop').forEach((z) => z.classList.remove('drop'));
+      if (cancelled) { renderBoard(); return; }
+      if (d.touch && !d.moved) { renderBoard(); openPicker(d.id, d.px, d.py); return; }
+      V().dropFree(d.free, d.tile);
+      return;
+    }
     cancelAnimationFrame(d.raf);
     d.ghost.remove();
     d.tile.classList.remove('placeholder');
@@ -755,6 +789,7 @@
       });
       api.on('chat', upsertMessage);
       api.on('board', (tasks) => { state.tasks = tasks; renderBoard(); });
+      api.on('layouts', (layouts) => { state.layouts = layouts || {}; renderBoard(); });
       api.on('completed', ({ id, title }) => { justDone = id; renderBoard(); celebrate(title); });
       api.on('sync', ({ online }) => {
         $('.sync').classList.toggle('offline', !online);
@@ -764,6 +799,7 @@
     const data = await api.load();
     state.messages = data.messages;
     state.tasks = data.tasks;
+    state.layouts = data.layouts || {};
     renderMessages(true);
     renderBoard();
     if (api.demo) $('#sync-label').textContent = 'Demo mode · not synced';

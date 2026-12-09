@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
-use todo_core::{plan, Column, ImageRef, Kind, LiteParser, MessageParser, Origin, ParseOutput, PlanContext, PlanNote, Style, Task, TaskOp, TaskPatch};
+use todo_core::{plan, Column, ImageRef, Kind, Place, LiteParser, MessageParser, Origin, ParseOutput, PlanContext, PlanNote, Style, Task, TaskOp, TaskPatch};
 use todo_sync::{Change, ChatMessage, Inbox, InboxEvent, MessageEvent, Timeline};
 
 type Parser = Arc<dyn MessageParser + Send + Sync>;
@@ -124,6 +124,7 @@ struct ChatAck {
 struct LoadResult {
     messages: Vec<ChatMessage>,
     tasks: Vec<Task>,
+    layouts: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Serialize)]
@@ -166,8 +167,12 @@ fn emit_changes(app: &AppHandle, timeline: &Mutex<Timeline>, changes: Vec<Change
         }
     }
     if board {
-        let tasks: Vec<Task> = timeline.lock().unwrap().board.all().into_iter().cloned().collect();
+        let (tasks, layouts) = {
+            let tl = timeline.lock().unwrap();
+            (tl.board.all().into_iter().cloned().collect::<Vec<Task>>(), tl.board.layouts.clone())
+        };
         let _ = app.emit("board", tasks);
+        let _ = app.emit("layouts", layouts);
     }
     for c in completed {
         let _ = app.emit("completed", c);
@@ -245,7 +250,7 @@ async fn logout(state: State<'_, AppState>) -> CmdResult<()> {
 #[tauri::command]
 async fn load(state: State<'_, AppState>) -> CmdResult<LoadResult> {
     let tl = state.timeline.lock().unwrap();
-    Ok(LoadResult { messages: tl.messages().to_vec(), tasks: tl.board.all().into_iter().cloned().collect() })
+    Ok(LoadResult { messages: tl.messages().to_vec(), tasks: tl.board.all().into_iter().cloned().collect(), layouts: tl.board.layouts.clone() })
 }
 
 /// Posts the board changes for a message this device just sent and parsed.
@@ -323,9 +328,23 @@ async fn send_image(app: AppHandle, state: State<'_, AppState>, name: String, mi
 }
 
 async fn send_op(app: &AppHandle, state: &AppState, op: TaskOp) -> CmdResult<()> {
+    send_ops(app, state, vec![op]).await
+}
+
+async fn send_ops(app: &AppHandle, state: &AppState, ops: Vec<TaskOp>) -> CmdResult<()> {
+    if ops.is_empty() {
+        return Ok(());
+    }
     let inbox = state.inbox().await?;
-    let ids = inbox.send_ops([op.clone()]).await.map_err(err)?;
-    let changes = state.timeline.lock().unwrap().apply_local(ids[0].as_str(), &inbox.user_id(), op);
+    let ids = inbox.send_ops(ops.clone()).await.map_err(err)?;
+    let me = inbox.user_id();
+    let mut changes = Vec::new();
+    {
+        let mut tl = state.timeline.lock().unwrap();
+        for (id, op) in ids.iter().zip(ops) {
+            changes.extend(tl.apply_local(id.as_str(), &me, op));
+        }
+    }
     emit_changes(app, &state.timeline, changes);
     Ok(())
 }
@@ -357,6 +376,38 @@ async fn set_archived(app: AppHandle, state: State<'_, AppState>, id: String, ar
 async fn set_kind(app: AppHandle, state: State<'_, AppState>, id: String, kind: Kind) -> CmdResult<()> {
     let patch = TaskPatch { kind: Some(kind), ..Default::default() };
     send_op(&app, &state, TaskOp::Update { id, patch }).await
+}
+
+/// Drops an item somewhere in a free-form view (Desk, Orbit, House): its
+/// spot, how far along it is, and (if it changed) its column.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn place_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    view: Option<String>,
+    at: Option<[f32; 2]>,
+    progress: Option<u8>,
+    column: Option<Column>,
+    order: Option<f64>,
+) -> CmdResult<()> {
+    let current = state.timeline.lock().unwrap().board.get(&id).map(|t| t.column).ok_or("Unknown task")?;
+    let mut ops = Vec::new();
+    let place = view.zip(at).map(|(view, at)| Place { view, at });
+    if place.is_some() || progress.is_some() {
+        ops.push(TaskOp::Update { id: id.clone(), patch: TaskPatch { place, progress, ..Default::default() } });
+    }
+    if let Some(column) = column.filter(|c| *c != current) {
+        ops.push(TaskOp::Move { id, column, order: order.filter(|o| o.is_finite()), source_event: None });
+    }
+    send_ops(&app, &state, ops).await
+}
+
+/// Saves the shared layout of a view, like the House rooms.
+#[tauri::command]
+async fn set_layout(app: AppHandle, state: State<'_, AppState>, view: String, layout: serde_json::Value) -> CmdResult<()> {
+    send_op(&app, &state, TaskOp::Layout { view, layout }).await
 }
 
 /// Downloads (and decrypts) an image and returns it as a data URL.
@@ -447,7 +498,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind])
+        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind, place_task, set_layout])
         .run(tauri::generate_context!())
         .expect("error while running To-Do Chat");
 }

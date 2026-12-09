@@ -1,6 +1,8 @@
 //! The task model shared by every device and by agents.
 
 use chrono::{NaiveDate, NaiveTime};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Stable id of a task. A UUID v4 string, created by the device that made the task.
@@ -124,6 +126,17 @@ pub struct Task {
     /// Hidden from the board and notes, but kept (the chat still shows it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// How far along it is, 0–100. Set by dragging on the Desk or Orbit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub progress: u8,
+    /// Where the item sits in each free-form view ("desk", "orbit", "house"…):
+    /// x and y, each 0–1. Views read their own key, so new views need no change here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, [f32; 2]>,
+}
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
 }
 
 /// What an item on the board is.
@@ -158,6 +171,8 @@ impl Task {
             kind: Kind::Task,
             body: None,
             archived: false,
+            progress: 0,
+            places: BTreeMap::new(),
         }
     }
 

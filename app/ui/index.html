@@ -80,17 +80,6 @@
       <div class="board-inner">
         <header class="bar">
           <h2>Board</h2>
-          <div class="seg" id="views" role="group" aria-label="Board view">
-            <button type="button" data-view="kanban" aria-pressed="true">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>Kanban
-            </button>
-            <button type="button" data-view="list" aria-pressed="false">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="6" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="5" cy="18" r="1.5"/><path d="M10 6h10M10 12h10M10 18h10"/></svg>List
-            </button>
-            <button type="button" data-view="notes" aria-pressed="false">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Notes
-            </button>
-          </div>
           <button type="button" id="open-archive" class="icon-btn small" aria-pressed="false" aria-label="Archive" title="Archive">
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M10 13h4"/></svg><span id="archive-count" class="badge"></span>
           </button>
@@ -99,6 +88,16 @@
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </header>
+        <div class="seg views" id="views" role="group" aria-label="Board view">
+            <button type="button" data-view="desk" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h11l5 5v9H4z"/><path d="M15 5v5h5"/></svg>Desk</button>
+            <button type="button" data-view="kanban" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>Kanban</button>
+            <button type="button" data-view="list" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="6" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="5" cy="18" r="1.5"/><path d="M10 6h10M10 12h10M10 18h10"/></svg>List</button>
+            <button type="button" data-view="agenda" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Agenda</button>
+            <button type="button" data-view="focus" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>Focus</button>
+            <button type="button" data-view="orbit" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="10" ry="4.5"/></svg>Orbit</button>
+            <button type="button" data-view="house" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9H3z"/><path d="M10 20v-5h4v5"/></svg>House</button>
+            <button type="button" data-view="notes" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Notes</button>
+        </div>
         <div class="columns" id="columns"></div>
         <div id="toast" class="toast" role="status" hidden></div>
       </div>
@@ -213,6 +212,7 @@
   <div id="picker" class="picker" hidden role="dialog" aria-label="Tile color"></div>
 </div>
 <script src="api.js"></script>
+<script src="views.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
