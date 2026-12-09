@@ -6,9 +6,11 @@
 <meta name="color-scheme" content="dark">
 <title>To-Do Chat</title>
 <link rel="stylesheet" href="styles.css">
+<style>html, body { background: #000; }</style>
 </head>
 <body>
-<div id="app" class="board-open">
+<div id="app">
+<script src="boot.js"></script>
 
   <!-- Login -->
   <section id="login" class="screen" hidden>
@@ -176,6 +178,10 @@
             <button type="button" data-start="board" aria-pressed="false">Board</button>
             <button type="button" data-start="notes" aria-pressed="false">Notes</button>
           </div>
+        </div>
+        <div class="card row">
+          <div><h2>Open the keyboard right away</h2><p class="muted">When the app opens, the message box is ready to type in. On Android you can also press and hold the app icon, then tap "New task".</p></div>
+          <button type="button" role="switch" id="open-keyboard" class="switch" aria-checked="false" aria-label="Open the keyboard right away"><span></span></button>
         </div>
         <div class="card row">
           <div><h2>Celebrate finished tasks</h2><p class="muted">Confetti, a pop and a short message when a task is done.</p></div>

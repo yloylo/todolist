@@ -601,3 +601,6 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
   .tile .title { min-width: 0; overflow-wrap: break-word; hyphens: auto; }
   .sticky { padding-bottom: 30px; }
 }
+
+/* No slides while the app opens. */
+.booting, .booting * { transition: none !important; animation: none !important; }

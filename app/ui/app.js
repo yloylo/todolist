@@ -1036,6 +1036,26 @@
   }));
   function setSwitch(el, on) { el.setAttribute('aria-checked', String(!!on)); }
   const isOn = (el) => el.getAttribute('aria-checked') === 'true';
+  // Type right away: focus the message box when the app opens (if the
+  // setting is on) or when opened from the "New task" home-screen shortcut.
+  // On Android the app's Java side opens the keyboard.
+  function typeNow() {
+    if ($('#main').hidden) return;
+    if (state.prefs.phoneStart !== 'chat' && window.innerWidth <= 860 && (state.prefs.board || state.prefs.notes)) {
+      state.prefs.board = false; state.prefs.notes = false; applyBoardPref(); applyNotesPref();
+    }
+    const box = $('#text');
+    box.focus({ preventScroll: true });
+    if (window.TodoAndroid) window.TodoAndroid.showKeyboard();
+  }
+  function readyToType(resumed) {
+    const shortcut = !!(window.TodoAndroid && window.TodoAndroid.takeCompose());
+    if (shortcut || (state.prefs.openKeyboard && (!resumed || window.innerWidth <= 860))) setTimeout(typeNow, resumed ? 50 : 250);
+  }
+  window.__todoCompose = () => setTimeout(typeNow, 50);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') readyToType(true); });
+  setSwitch($('#open-keyboard'), !!state.prefs.openKeyboard);
+  $('#open-keyboard').addEventListener('click', () => { state.prefs.openKeyboard = !state.prefs.openKeyboard; savePrefs(); setSwitch($('#open-keyboard'), state.prefs.openKeyboard); });
   function paintStart() {
     $$('#phone-start button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.start === (state.prefs.phoneStart || 'chat'))));
   }
@@ -1181,6 +1201,7 @@
   async function start(st) {
     applyStatus(st);
     show('main');
+    readyToType(false);
     if (!listening) {
       listening = true;
       api.on('chat-ack', ({ local_id, id }) => {
@@ -1220,6 +1241,8 @@
   }
   applyBoardPref();
   applyNotesPref();
+  // Turn slides back on once the first page is drawn.
+  requestAnimationFrame(() => requestAnimationFrame(() => $('#app').classList.remove('booting')));
   applyView();
   setSwitch($('#celebrate'), state.prefs.celebrate);
   syncComposer();

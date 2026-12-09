@@ -95,7 +95,7 @@ And to build an APK:
 npm run android:build
 ```
 
-`android:build` first copies the launcher icons from `app/src-tauri/icons/android/` (made by `icons/make_android_icon.py`) into the Android project.
+`android:build` first runs `android:prepare`: it copies the launcher icons (`app/src-tauri/icons/android/`, made by `icons/make_android_icon.py`), the black start screen, the "New task" shortcut and `MainActivity.kt` (all in `app/src-tauri/android/`) into the Android project.
 
 The APK is in `app/src-tauri/gen/android/app/build/outputs/apk/universal/release/`. Gradle makes it unsigned; sign it with `apksigner` (from the Android build tools), or install a debug build with `npm run tauri android build -- --debug`.
 

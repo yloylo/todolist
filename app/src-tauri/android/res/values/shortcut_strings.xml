@@ -1,0 +1,4 @@
+<resources>
+    <string name="shortcut_new_short">New task</string>
+    <string name="shortcut_new_long">Type a new task</string>
+</resources>
