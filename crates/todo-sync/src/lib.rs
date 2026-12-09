@@ -1,0 +1,284 @@
+//! Matrix sync for To-Do Chat.
+//!
+//! One Matrix account, one private end-to-end encrypted room called "Inbox".
+//! Your Mac and your phone log in to the same account as two devices.
+//!
+//! - Chat messages are normal `m.room.message` events (text or image).
+//! - Board changes are `app.todochat.task` events (see `todo_core::event`).
+//! - The room carries an `app.todochat.inbox` state event, so every device
+//!   finds the same room.
+//!
+//! The device that sends a message is the device that parses it, so a task
+//! is never created twice. See [`Inbox::send_text`].
+
+mod parse;
+
+pub use parse::{parse_timeline_event, InboxEvent, MessageEvent, TaskEvent};
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::config::SyncSettings;
+use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::room::create_room::v3::{Request as CreateRoomRequest, RoomPreset};
+use matrix_sdk::ruma::events::room::message::{RoomMessageEventContent, TextMessageEventContent};
+use matrix_sdk::ruma::events::{AnyInitialStateEvent, AnySyncTimelineEvent, StateEventType};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::OwnedEventId;
+use matrix_sdk::store::RoomLoadSettings;
+use matrix_sdk::{attachment::AttachmentConfig, Client, Room};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+use todo_core::{TaskEventContent, TaskOp, INBOX_STATE_TYPE, TASK_EVENT_TYPE};
+
+pub use matrix_sdk;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error(transparent)]
+    Matrix(#[from] matrix_sdk::Error),
+    #[error(transparent)]
+    Http(#[from] matrix_sdk::HttpError),
+    #[error(transparent)]
+    Build(#[from] matrix_sdk::ClientBuildError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type Result<T, E = SyncError> = std::result::Result<T, E>;
+
+/// What we save on disk to log in again without a password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedSession {
+    homeserver: String,
+    session: MatrixSession,
+}
+
+/// A logged-in device.
+#[derive(Clone)]
+pub struct Inbox {
+    client: Client,
+    data_dir: PathBuf,
+    events: broadcast::Sender<InboxEvent>,
+    room: Arc<tokio::sync::OnceCell<Room>>,
+}
+
+impl Inbox {
+    fn session_file(data_dir: &Path) -> PathBuf {
+        data_dir.join("session.json")
+    }
+
+    async fn build_client(homeserver: &str, data_dir: &Path) -> Result<Client> {
+        std::fs::create_dir_all(data_dir)?;
+        Ok(Client::builder()
+            .server_name_or_homeserver_url(homeserver)
+            .sqlite_store(data_dir.join("store"), None)
+            .build()
+            .await?)
+    }
+
+    fn wrap(client: Client, data_dir: &Path) -> Self {
+        let (events, _) = broadcast::channel(256);
+        Inbox { client, data_dir: data_dir.to_path_buf(), events, room: Arc::new(tokio::sync::OnceCell::new()) }
+    }
+
+    /// Logs in with a password and saves the session in `data_dir`.
+    ///
+    /// `device_name` is what other devices see, for example "Mac" or "Pixel".
+    pub async fn login(homeserver: &str, user: &str, password: &str, device_name: &str, data_dir: &Path) -> Result<Self> {
+        let client = Self::build_client(homeserver, data_dir).await?;
+        client.matrix_auth().login_username(user, password).initial_device_display_name(device_name).send().await?;
+        let session = client.matrix_auth().session().ok_or_else(|| SyncError::Other("no session after login".into()))?;
+        let saved = SavedSession { homeserver: client.homeserver().to_string(), session };
+        std::fs::write(Self::session_file(data_dir), serde_json::to_vec(&saved)?)?;
+        Ok(Self::wrap(client, data_dir))
+    }
+
+    /// Logs in again from the saved session. `None` if there is no saved session.
+    pub async fn restore(data_dir: &Path) -> Result<Option<Self>> {
+        let file = Self::session_file(data_dir);
+        if !file.exists() {
+            return Ok(None);
+        }
+        let saved: SavedSession = serde_json::from_slice(&std::fs::read(file)?)?;
+        let client = Self::build_client(&saved.homeserver, data_dir).await?;
+        client.matrix_auth().restore_session(saved.session, RoomLoadSettings::default()).await?;
+        Ok(Some(Self::wrap(client, data_dir)))
+    }
+
+    /// Logs out this device and deletes local data.
+    pub async fn logout(self) -> Result<()> {
+        self.client.logout().await?;
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+        Ok(())
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub fn user_id(&self) -> String {
+        self.client.user_id().map(|u| u.to_string()).unwrap_or_default()
+    }
+
+    /// A stream of new events in the Inbox room. Subscribe before [`Inbox::run`].
+    pub fn subscribe(&self) -> broadcast::Receiver<InboxEvent> {
+        self.events.subscribe()
+    }
+
+    /// Finds the Inbox room, or makes it on first use.
+    ///
+    /// Call after at least one sync (see [`Inbox::sync_once`]) so known rooms are loaded.
+    pub async fn room(&self) -> Result<Room> {
+        self.room
+            .get_or_try_init(|| async {
+                for room in self.client.joined_rooms() {
+                    if room.get_state_event(StateEventType::from(INBOX_STATE_TYPE), "").await?.is_some() {
+                        return Ok(room);
+                    }
+                }
+                self.create_room().await
+            })
+            .await
+            .cloned()
+    }
+
+    async fn create_room(&self) -> Result<Room> {
+        let mut req = CreateRoomRequest::new();
+        req.name = Some("Inbox".to_owned());
+        req.preset = Some(RoomPreset::PrivateChat);
+        let encryption = serde_json::json!({
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" }
+        });
+        let marker = serde_json::json!({
+            "type": INBOX_STATE_TYPE, "state_key": "",
+            "content": { "v": todo_core::event::SCHEMA_VERSION }
+        });
+        req.initial_state = vec![raw_state(&encryption)?, raw_state(&marker)?];
+        Ok(self.client.create_room(req).await?)
+    }
+
+    /// One sync. Use it at start-up before [`Inbox::room`].
+    pub async fn sync_once(&self) -> Result<()> {
+        self.client.sync_once(SyncSettings::default()).await?;
+        Ok(())
+    }
+
+    /// Syncs until the client stops, and sends Inbox events to subscribers.
+    ///
+    /// On a phone, call this only while the app is in the foreground. In the
+    /// background a push notification wakes the app instead (no open socket).
+    pub async fn run(&self) -> Result<()> {
+        let room_id = self.room().await?.room_id().to_owned();
+        let tx = self.events.clone();
+        let me = self.user_id();
+        self.client.add_event_handler(move |ev: Raw<AnySyncTimelineEvent>, room: Room| {
+            let tx = tx.clone();
+            let me = me.clone();
+            let room_id = room_id.clone();
+            async move {
+                if room.room_id() != room_id {
+                    return;
+                }
+                if let Ok(json) = ev.deserialize_as::<serde_json::Value>() {
+                    if let Some(e) = parse_timeline_event(&json, &me) {
+                        let _ = tx.send(e);
+                    }
+                }
+            }
+        });
+        self.client.sync(SyncSettings::default()).await?;
+        Ok(())
+    }
+
+    /// Reads the whole room history, oldest first. Used to rebuild the board.
+    pub async fn history(&self, max_events: usize) -> Result<Vec<InboxEvent>> {
+        let room = self.room().await?;
+        let me = self.user_id();
+        let mut out = Vec::new();
+        let mut from: Option<String> = None;
+        loop {
+            let mut opts = MessagesOptions::backward();
+            opts.from = from.clone();
+            let page = room.messages(opts).await?;
+            for ev in &page.chunk {
+                if let Ok(json) = ev.raw().deserialize_as::<serde_json::Value>() {
+                    if let Some(e) = parse_timeline_event(&json, &me) {
+                        out.push(e);
+                    }
+                }
+            }
+            match page.end {
+                Some(end) if !page.chunk.is_empty() && out.len() < max_events => from = Some(end),
+                _ => break,
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Sends a chat message. Returns its event id; the caller then parses the
+    /// text and sends the task events with [`Inbox::send_ops`].
+    pub async fn send_text(&self, text: &str) -> Result<OwnedEventId> {
+        let room = self.room().await?;
+        let res = room.send(RoomMessageEventContent::text_plain(text)).await?;
+        Ok(res.response.event_id)
+    }
+
+    /// Sends a photo (with optional text). Returns the event and the image
+    /// reference to put on task cards.
+    pub async fn send_image(
+        &self,
+        filename: &str,
+        mime: &str,
+        data: Vec<u8>,
+        caption: Option<&str>,
+    ) -> Result<(OwnedEventId, Option<todo_core::ImageRef>)> {
+        let room = self.room().await?;
+        let mime: mime::Mime = mime.parse().map_err(|_| SyncError::Other(format!("bad mime type {mime}")))?;
+        let config = AttachmentConfig::new().caption(caption.map(TextMessageEventContent::plain));
+        let res = room.send_attachment(filename, &mime, data, config).await?;
+        // Read the sent event back to get the (encrypted) media reference.
+        let ev = room.event(&res.event_id, None).await?;
+        let json = ev.raw().deserialize_as::<serde_json::Value>()?;
+        let image = match parse_timeline_event(&json, &self.user_id()) {
+            Some(InboxEvent::Message(m)) => m.image,
+            _ => None,
+        };
+        Ok((res.event_id, image))
+    }
+
+    /// Sends board operations, one event each, in order.
+    pub async fn send_ops(&self, ops: impl IntoIterator<Item = TaskOp>) -> Result<Vec<OwnedEventId>> {
+        let room = self.room().await?;
+        let mut ids = Vec::new();
+        for op in ops {
+            let content = TaskEventContent::new(op).to_json();
+            let res = room.send_raw(TASK_EVENT_TYPE, content).await?;
+            ids.push(res.response.event_id);
+        }
+        Ok(ids)
+    }
+
+    /// Downloads (and decrypts) an image for a task card.
+    pub async fn download_image(&self, image: &todo_core::ImageRef) -> Result<Vec<u8>> {
+        use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+        use matrix_sdk::ruma::events::room::MediaSource;
+        let source: MediaSource = match &image.encrypted_file {
+            Some(file) => MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone())?)),
+            None => MediaSource::Plain(image.mxc.clone().into()),
+        };
+        let req = MediaRequestParameters { source, format: MediaFormat::File };
+        Ok(self.client.media().get_media_content(&req, true).await?)
+    }
+}
+
+fn raw_state(v: &serde_json::Value) -> Result<Raw<AnyInitialStateEvent>> {
+    Ok(Raw::from_json(serde_json::value::to_raw_value(v)?))
+}

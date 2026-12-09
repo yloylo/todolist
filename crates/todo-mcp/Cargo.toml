@@ -1,0 +1,18 @@
+[package]
+name = "todo-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MCP server so AI agents can add and move tasks on the To-Do Chat board."
+
+[[bin]]
+name = "todochat-mcp"
+path = "src/main.rs"
+
+[dependencies]
+todo-core = { path = "../todo-core" }
+todo-sync = { path = "../todo-sync" }
+serde_json.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+tokio.workspace = true

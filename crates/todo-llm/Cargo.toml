@@ -1,0 +1,21 @@
+[package]
+name = "todo-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Optional on-device AI parser. Loads the model only when a message arrives and frees it when idle."
+
+[features]
+default = []
+# Real on-device inference with llama.cpp (GGUF models). Off by default so the
+# Lite build has no model code and stays small.
+llama = ["dep:llama-cpp-2"]
+
+[dependencies]
+todo-core = { path = "../todo-core" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+llama-cpp-2 = { version = "0.1", optional = true }

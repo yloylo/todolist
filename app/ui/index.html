@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>To-Do Chat</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="board-open">
+
+  <!-- Login -->
+  <section id="login" class="screen" hidden>
+    <form id="login-form" class="login-card">
+      <h1>To-Do Chat</h1>
+      <p class="muted">Log in with your Matrix account. Use the same account on your Mac and your phone.</p>
+      <label>Homeserver<input name="homeserver" value="matrix.org" autocomplete="url" required></label>
+      <label>User<input name="user" placeholder="@you:matrix.org" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <p id="login-error" class="error" role="alert"></p>
+      <button type="submit" class="primary">Log in</button>
+    </form>
+  </section>
+
+  <!-- Main: inbox + board -->
+  <main id="main" class="screen">
+    <section id="inbox" aria-label="Inbox">
+      <header class="bar">
+        <div>
+          <h1>Inbox</h1>
+          <span class="sync"><span class="dot"></span><span id="sync-label">Connecting…</span></span>
+        </div>
+        <div class="bar-actions">
+          <button type="button" id="open-settings" class="icon-btn" aria-label="Settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+          </button>
+          <button type="button" id="toggle-board" class="board-btn" aria-pressed="true">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>
+            Board
+          </button>
+        </div>
+      </header>
+
+      <div id="messages" class="messages" aria-live="polite"></div>
+
+      <form id="composer" class="composer" autocomplete="off">
+        <label for="text" class="sr-only">Message</label>
+        <div class="field">
+          <input id="text" placeholder="Text a task…" enterkeyhint="send">
+          <button type="button" id="attach" class="icon-btn ghost swap" aria-label="Attach image">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="11" r="2"/><path d="M21 16l-5-5-9 8"/></svg>
+          </button>
+        </div>
+        <button type="button" id="camera" class="icon-btn swap" aria-label="Take a photo">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+        </button>
+        <button type="submit" id="send" class="send swap" aria-label="Send" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+        <input type="file" id="file-pick" accept="image/*" hidden>
+        <input type="file" id="file-camera" accept="image/*" capture="environment" hidden>
+      </form>
+    </section>
+
+    <aside id="board" aria-label="Board">
+      <div class="board-inner">
+        <header class="bar">
+          <h2>Board</h2>
+          <span id="task-count" class="muted"></span>
+        </header>
+        <div class="columns" id="columns"></div>
+        <div id="toast" class="toast" role="status" hidden></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Settings + info -->
+  <section id="settings" class="screen" hidden>
+    <nav aria-label="Settings sections">
+      <button type="button" id="close-settings" class="back">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back to Inbox
+      </button>
+      <button type="button" data-tab="look" class="tab active">Appearance</button>
+      <button type="button" data-tab="ai" class="tab">AI and battery</button>
+      <button type="button" data-tab="sync" class="tab">Sync</button>
+      <button type="button" data-tab="agents" class="tab">Agents (MCP)</button>
+      <button type="button" data-tab="info" class="tab">Info and help</button>
+    </nav>
+    <div class="panes">
+      <div class="pane" data-pane="look">
+        <h1>Appearance</h1>
+        <div class="card">
+          <h2>Accent color</h2>
+          <p class="muted">Used for your chat bubbles, the send button and done checkmarks.</p>
+          <div class="swatches" id="accent-swatches"></div>
+        </div>
+        <div class="card">
+          <h2>Tile colors</h2>
+          <p class="muted">Tiles take the color of their priority. Right-click or long-press a tile to give it your own color.</p>
+          <div class="legend">
+            <div class="tile-sample" style="--c:#FF9F8A"><b>High</b><span>"urgent", "asap", "!"</span></div>
+            <div class="tile-sample" style="--c:#FFE27A"><b>Medium</b><span>Has a date or time</span></div>
+            <div class="tile-sample" style="--c:#9EEBC0"><b>Low</b><span>Everything else</span></div>
+            <div class="tile-sample" style="--c:#C3B5FF"><b>Custom</b><span>Your own pick</span></div>
+          </div>
+        </div>
+        <div class="card row">
+          <div><h2>Celebrate finished tasks</h2><p class="muted">Confetti, a pop and a short message when a task is done.</p></div>
+          <button type="button" role="switch" id="celebrate" class="switch" aria-checked="true" aria-label="Celebrate finished tasks"><span></span></button>
+        </div>
+      </div>
+      <div class="pane" data-pane="ai" hidden>
+        <h1>AI and battery</h1>
+        <div class="card row">
+          <div><h2>Smart parsing (on-device model)</h2><p class="muted" id="model-status">Off. Lite rules read dates, times and "urgent" with no model.</p></div>
+          <button type="button" role="switch" id="smart" class="switch" aria-checked="false" aria-label="Smart parsing"><span></span></button>
+        </div>
+        <div class="card">
+          <h2>Battery and memory</h2>
+          <p class="muted">The model loads only when you send a message and frees its memory 30 seconds later. It never runs in the background.</p>
+        </div>
+      </div>
+      <div class="pane" data-pane="sync" hidden>
+        <h1>Sync</h1>
+        <div class="card kv">
+          <span>Matrix account</span><b id="sync-user">–</b>
+          <span>Room</span><b>Inbox · end-to-end encrypted</b>
+          <span>This device</span><b id="sync-device">–</b>
+        </div>
+        <button type="button" id="logout" class="danger">Log out of this device</button>
+      </div>
+      <div class="pane" data-pane="agents" hidden>
+        <h1>Agents (MCP)</h1>
+        <div class="card">
+          <h2>Let AI agents add tasks</h2>
+          <p class="muted">Give agents their own Matrix account, invite it to your Inbox room, then add this MCP server to the agent. Tasks it adds say "added by agent".</p>
+          <code>todochat-mcp serve</code>
+        </div>
+      </div>
+      <div class="pane" data-pane="info" hidden>
+        <h1>Info and help</h1>
+        <div class="card help">
+          <p><b>Text a task.</b> "buy eggs tomorrow" becomes a task in To Do.</p>
+          <p><b>Many at once.</b> "buy oat milk and eggs" makes two tasks.</p>
+          <p><b>Say it is done.</b> "done with eggs" moves it to Done.</p>
+          <p><b>Send a photo.</b> The photo goes onto the task card.</p>
+          <p><b>Open the board.</b> Click Board at the top right. Click again to hide it.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tile color picker -->
+  <div id="picker" class="picker" hidden role="dialog" aria-label="Tile color"></div>
+</div>
+<script src="api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

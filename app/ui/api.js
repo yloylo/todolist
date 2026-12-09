@@ -1,0 +1,128 @@
+// Bridge to the Rust backend (Tauri). In a normal browser there is no backend,
+// so a small demo backend runs instead. That makes the UI easy to try and test.
+(function () {
+  const tauri = window.__TAURI__;
+  if (tauri && tauri.core) {
+    const { invoke } = tauri.core;
+    const { listen } = tauri.event;
+    window.api = {
+      demo: false,
+      status: () => invoke('status'),
+      login: (homeserver, user, password) => invoke('login', { homeserver, user, password }),
+      logout: () => invoke('logout'),
+      load: () => invoke('load'),
+      sendText: (text) => invoke('send_text', { text }),
+      sendImage: (name, mime, bytesB64, caption) => invoke('send_image', { name, mime, bytesB64, caption }),
+      moveTask: (id, column) => invoke('move_task', { id, column }),
+      setColor: (id, color) => invoke('set_color', { id, color }),
+      image: (mxc) => invoke('image', { mxc }),
+      setSmart: (enabled) => invoke('set_smart', { enabled }),
+      on: (name, fn) => listen(name, (e) => fn(e.payload)),
+    };
+    return;
+  }
+
+  // ---------- Demo backend ----------
+  const handlers = {};
+  const emit = (name, payload) => (handlers[name] || []).forEach((fn) => fn(payload));
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
+  let n = 0;
+  const id = () => 'demo-' + (++n);
+  const tasks = [
+    { id: id(), title: 'Call dentist', column: 'todo', priority: 'high', due: { date: day(2), time: '15:00:00' }, tags: ['health'], order: 1 },
+    { id: id(), title: 'Buy oat milk', column: 'todo', priority: 'medium', due: { date: day(1) }, tags: ['errands'], order: 2 },
+    { id: id(), title: 'Buy eggs', column: 'todo', priority: 'medium', due: { date: day(1) }, tags: ['errands'], order: 3 },
+    { id: id(), title: 'Write project brief', column: 'doing', priority: 'medium', due: { date: day(0) }, tags: ['work'], color: '#C3B5FF', order: 1 },
+    { id: id(), title: 'Fix bike brakes', column: 'doing', priority: 'low', tags: ['home'], order: 2 },
+    { id: id(), title: 'Tax form', column: 'done', priority: 'high', tags: ['finance'], order: 1 },
+  ];
+  const messages = [
+    { id: '$1', body: 'buy oat milk and eggs tomorrow', own: true, ts: Date.now() - 3e6,
+      reply: { added: [{ title: 'Buy oat milk', due: tasks[1].due }, { title: 'Buy eggs', due: tasks[2].due }], moved: [], not_found: [] } },
+    { id: '$2', body: 'call dentist friday 3pm, its urgent', own: true, ts: Date.now() - 2e6,
+      reply: { added: [{ title: 'Call dentist', due: tasks[0].due, priority: 'high' }], moved: [], not_found: [] } },
+    { id: '$3', body: 'done with the tax form', own: true, ts: Date.now() - 1e6,
+      reply: { added: [], moved: [{ title: 'Tax form', column: 'done' }], not_found: [] } },
+  ];
+  const VERBS = ['buy', 'get', 'call', 'email', 'fix', 'clean', 'book', 'pay', 'send', 'write', 'pick'];
+  function demoParse(text) {
+    const t = text.trim();
+    const done = t.match(/^(done with|finished|did|completed)\s+(the\s+)?(.+)$/i);
+    if (done) return { done: done[3].split(/\s+and\s+|,/).map((s) => s.trim()) };
+    let rest = t.replace(/,?\s*(it'?s\s+)?(urgent|asap)!?/i, '');
+    const high = rest !== t || /!/.test(t);
+    let due = null;
+    if (/\btomorrow\b/i.test(rest)) { due = { date: day(1) }; rest = rest.replace(/\s*\btomorrow\b/i, ''); }
+    if (/\btoday\b/i.test(rest)) { due = { date: day(0) }; rest = rest.replace(/\s*\btoday\b/i, ''); }
+    const parts = rest.split(/\s+and\s+|,\s*/).map((s) => s.trim()).filter(Boolean);
+    const verb = (parts[0] || '').split(' ')[0].toLowerCase();
+    return {
+      add: parts.map((p, i) => {
+        let title = i > 0 && VERBS.includes(verb) && !VERBS.includes(p.split(' ')[0].toLowerCase()) ? verb + ' ' + p : p;
+        title = title.charAt(0).toUpperCase() + title.slice(1);
+        return { title, priority: high ? 'high' : due ? 'medium' : 'low', due };
+      }),
+    };
+  }
+  const nextOrder = (col) => Math.max(0, ...tasks.filter((t) => t.column === col).map((t) => t.order)) + 1;
+  const board = () => emit('board', tasks.map((t) => ({ ...t })));
+
+  window.api = {
+    demo: true,
+    status: async () => ({ logged_in: true, user: '@demo:example.org', device: 'Demo (browser)', smart: { enabled: false, available: false } }),
+    login: async () => window.api.status(),
+    logout: async () => {},
+    load: async () => ({ messages: messages.slice(), tasks: tasks.map((t) => ({ ...t })) }),
+    sendText: async (text) => {
+      const m = { id: id(), body: text, own: true, ts: Date.now(), reply: null };
+      messages.push(m);
+      emit('chat', { ...m });
+      await new Promise((r) => setTimeout(r, 250));
+      const p = demoParse(text);
+      const reply = { added: [], moved: [], not_found: [] };
+      (p.add || []).forEach((d) => {
+        tasks.push({ id: id(), title: d.title, column: 'todo', priority: d.priority, due: d.due, tags: [], order: nextOrder('todo') });
+        reply.added.push(d);
+      });
+      (p.done || []).forEach((q) => {
+        const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+        const t = tasks.find((t) => t.column !== 'done' && words.some((w) => t.title.toLowerCase().includes(w)));
+        if (t) { t.column = 'done'; t.order = nextOrder('done'); reply.moved.push({ title: t.title, column: 'done' }); emit('completed', { id: t.id, title: t.title }); }
+        else reply.not_found.push(q);
+      });
+      m.reply = reply;
+      emit('chat', { ...m });
+      board();
+    },
+    sendImage: async (name, mime, b64, caption) => {
+      const url = 'data:' + mime + ';base64,' + b64;
+      const m = { id: id(), body: caption || '', own: true, ts: Date.now(), image: { mxc: url }, reply: null };
+      messages.push(m);
+      emit('chat', { ...m });
+      if (caption) {
+        const p = demoParse(caption);
+        m.reply = { added: [], moved: [], not_found: [] };
+        (p.add || []).forEach((d) => {
+          tasks.push({ id: id(), title: d.title, column: 'todo', priority: d.priority, due: d.due, tags: [], image: { mxc: url }, order: nextOrder('todo') });
+          m.reply.added.push(d);
+        });
+        emit('chat', { ...m });
+        board();
+      }
+    },
+    moveTask: async (tid, column) => {
+      const t = tasks.find((x) => x.id === tid);
+      if (!t) return;
+      const was = t.column;
+      t.column = column;
+      t.order = nextOrder(column);
+      if (column === 'done' && was !== 'done') emit('completed', { id: t.id, title: t.title });
+      board();
+    },
+    setColor: async (tid, color) => { const t = tasks.find((x) => x.id === tid); if (t) { t.color = color || undefined; board(); } },
+    image: async (mxc) => mxc,
+    setSmart: async () => window.api.status(),
+    on: (name, fn) => { (handlers[name] = handlers[name] || []).push(fn); setTimeout(() => name === 'sync' && fn({ online: true }), 300); },
+  };
+})();
