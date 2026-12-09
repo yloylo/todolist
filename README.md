@@ -26,6 +26,8 @@ Text a task like you text a friend. It lands on a kanban board, synced between y
 
 - **One account, two devices.** Your Mac and your phone log in to the same Matrix account. Matrix syncs everything.
 - **The sending device parses.** Only the device that sent a message turns it into tasks. So a task is never added twice.
+- **Messages from other Matrix apps work too.** No iPhone app? Send to the Inbox from Element or any Matrix app. An open To-Do Chat device (the one with the AI model goes first) claims the message with a small `claim` event, then turns it into tasks. Turn it off in **Settings › Sync**.
+- **Extra lock (optional).** Matrix already encrypts the room. In **Settings › Sync** you can also turn on a passphrase lock: tasks and messages sent from To-Do Chat are sealed with XChaCha20-Poly1305 and a key made from your passphrase (Argon2id). The server, even a hacked one, sees only random text. Each device asks for the passphrase once. Photos and messages from other Matrix apps use Matrix encryption only. If you forget the passphrase, sealed items are lost.
 - **The board is a log.** Each board change is a small `app.todochat.task` event. Every device replays the events and gets the same board.
 - **Replies are not messages.** "Added 2 tasks" under your message is built from the task events, so the room stays clean.
 
@@ -93,6 +95,10 @@ And to build an APK:
 npm run android:build
 ```
 
+The APK is in `app/src-tauri/gen/android/app/build/outputs/apk/universal/release/`. Gradle makes it unsigned; sign it with `apksigner` (from the Android build tools), or install a debug build with `npm run tauri android build -- --debug`.
+
+On Linux without Android Studio, the command-line tools are enough: install `platform-tools`, `platforms;android-35`, `build-tools;35.0.0` and `ndk;27.2.12479018` with `sdkmanager`, then set `ANDROID_HOME` and `NDK_HOME`.
+
 The default Android build is the **Lite** build: no model inside, so the app stays small. Your Mac (with the smart build) can do the AI work.
 
 ## The AI model (optional)
@@ -120,6 +126,8 @@ The default Android build is the **Lite** build: no model inside, so the app sta
    ```
 
 Tools: `add_task`, `list_tasks`, `move_task`, `complete_task`.
+
+If the extra lock is on, give the agent the passphrase too: set `TODOCHAT_PASSPHRASE` in its environment.
 
 To try it without Matrix: `todochat-mcp serve --local board.json`.
 

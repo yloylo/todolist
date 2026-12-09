@@ -14,7 +14,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use todo_core::{plan, Column, ImageRef, Kind, Place, LiteParser, MessageParser, Origin, ParseOutput, PlanContext, PlanNote, Style, Task, TaskOp, TaskPatch};
-use todo_sync::{Change, ChatMessage, Inbox, InboxEvent, MessageEvent, Timeline};
+use todo_sync::{Change, ChatMessage, Inbox, InboxEvent, MessageEvent, Timeline, Vault, VaultError};
 
 type Parser = Arc<dyn MessageParser + Send + Sync>;
 type CmdResult<T> = Result<T, String>;
@@ -27,6 +27,11 @@ fn err(e: impl std::fmt::Display) -> String {
 #[serde(default)]
 struct Prefs {
     smart: bool,
+    /// Do not turn messages from other Matrix apps into tasks on this device.
+    skip_external: bool,
+    /// Messages from other apps older than this (ms) are left alone, so old
+    /// history is not parsed again. Set the first time this version runs.
+    external_since: Option<u64>,
     /// How task titles look: emojis, tidy titles, custom rules.
     style: Style,
 }
@@ -41,6 +46,25 @@ struct AppState {
     /// Board moves wait here a moment so a burst of drags is one send.
     outbox: Mutex<Outbox>,
     local_seq: AtomicU64,
+    /// Messages from other apps this device is waiting to handle.
+    pending_external: Mutex<std::collections::HashSet<String>>,
+    /// The extra lock, as this device sees it.
+    vault: Mutex<VaultState>,
+}
+
+/// The optional extra lock ("double encryption") on this device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum VaultState {
+    /// Never turned on: Matrix encryption only.
+    #[default]
+    Off,
+    /// On, and this device has the key.
+    On,
+    /// Paused: new events are not sealed; old ones still open with the key.
+    Paused,
+    /// On in the room, but this device needs the passphrase.
+    Locked,
 }
 
 /// Ops that are applied on screen already and wait to go to Matrix.
@@ -81,6 +105,22 @@ impl Outbox {
 impl AppState {
     fn prefs_file(&self) -> PathBuf {
         self.data_dir.join("prefs.json")
+    }
+
+    /// The extra-lock key, saved on this device only.
+    fn vault_file(&self) -> PathBuf {
+        self.data_dir.join("vault.key")
+    }
+
+    fn save_vault_key(&self, v: &Vault) -> CmdResult<()> {
+        let path = self.vault_file();
+        std::fs::write(&path, v.to_bytes()).map_err(err)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+        }
+        Ok(())
     }
 
     fn model_file(&self) -> PathBuf {
@@ -133,6 +173,8 @@ impl AppState {
             device: inbox.and_then(|i| i.client().device_id().map(|d| format!("{} ({d})", device_name()))),
             smart: Smart { enabled: prefs.smart, available: cfg!(feature = "smart") && self.model_file().exists(), built_in: cfg!(feature = "smart") },
             style: prefs.style,
+            external: !prefs.skip_external,
+            vault: *self.vault.lock().unwrap(),
         }
     }
 }
@@ -146,6 +188,9 @@ struct Smart {
 
 #[derive(Serialize)]
 struct Status {
+    vault: VaultState,
+    /// Turn messages from other Matrix apps into tasks on this device.
+    external: bool,
     logged_in: bool,
     user: Option<String>,
     device: Option<String>,
@@ -223,6 +268,7 @@ fn emit_changes(app: &AppHandle, timeline: &Mutex<Timeline>, changes: Vec<Change
 async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
     let state = app.state::<AppState>();
     inbox.sync_once().await.map_err(err)?;
+    setup_vault(&state, &inbox).await;
     let history = inbox.history(20_000).await.map_err(err)?;
     {
         let mut tl = Timeline::new();
@@ -232,6 +278,10 @@ async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
         *state.timeline.lock().unwrap() = tl;
     }
     *state.inbox.write().await = Some(inbox.clone());
+    // Messages sent from other Matrix apps while no device was open.
+    for ev in &history {
+        consider_external(&app, ev);
+    }
 
     let mut rx = inbox.subscribe();
     let app2 = app.clone();
@@ -242,6 +292,7 @@ async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
                     let state = app2.state::<AppState>();
                     let changes = state.timeline.lock().unwrap().apply(&ev);
                     emit_changes(&app2, &state.timeline, changes);
+                    consider_external(&app2, &ev);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
@@ -284,6 +335,8 @@ async fn logout(state: State<'_, AppState>) -> CmdResult<()> {
         inbox.logout().await.map_err(err)?;
     }
     *state.timeline.lock().unwrap() = Timeline::new();
+    let _ = std::fs::remove_file(state.vault_file());
+    *state.vault.lock().unwrap() = VaultState::Off;
     Ok(())
 }
 
@@ -314,12 +367,171 @@ async fn apply_parsed(app: &AppHandle, state: &AppState, inbox: &Inbox, event_id
     Ok(())
 }
 
+/// Reads the room's extra-lock settings and this device's saved key.
+async fn setup_vault(state: &AppState, inbox: &Inbox) {
+    let info = match inbox.vault_info().await {
+        Ok(info) => info,
+        Err(e) => {
+            tracing::warn!("could not read the extra-lock settings: {e}");
+            None
+        }
+    };
+    let saved = std::fs::read(state.vault_file()).ok().and_then(|b| Vault::from_bytes(&b));
+    let vs = match (&info, saved) {
+        (None, _) => {
+            inbox.set_vault(None, false);
+            VaultState::Off
+        }
+        (Some(info), Some(v)) if v.matches(info) => {
+            inbox.set_vault(Some(v), info.on);
+            if info.on { VaultState::On } else { VaultState::Paused }
+        }
+        (Some(_), _) => {
+            inbox.set_vault(None, false);
+            VaultState::Locked
+        }
+    };
+    *state.vault.lock().unwrap() = vs;
+}
+
+/// Reads the history again (after unlocking) and tells the window to reload.
+async fn reload_history(app: &AppHandle, state: &AppState, inbox: &Inbox) -> CmdResult<()> {
+    let history = inbox.history(20_000).await.map_err(err)?;
+    let mut tl = Timeline::new();
+    for ev in &history {
+        tl.apply(ev);
+    }
+    *state.timeline.lock().unwrap() = tl;
+    let _ = app.emit("reload", ());
+    Ok(())
+}
+
+/// Turns the extra lock on with a new passphrase (or resumes a paused lock
+/// when the passphrase matches).
+#[tauri::command]
+async fn vault_enable(state: State<'_, AppState>, passphrase: String) -> CmdResult<Status> {
+    let inbox = state.inbox().await?;
+    let info = inbox.vault_info().await.map_err(err)?;
+    let (v, info) = match info {
+        Some(mut info) => {
+            // Already set up once: the same passphrase must be used.
+            let v = Vault::unlock(&passphrase, &info).map_err(vault_err)?;
+            info.on = true;
+            (v, info)
+        }
+        None => Vault::create(&passphrase).map_err(vault_err)?,
+    };
+    state.save_vault_key(&v)?;
+    inbox.set_vault_info(&info).await.map_err(err)?;
+    inbox.set_vault(Some(v), true);
+    *state.vault.lock().unwrap() = VaultState::On;
+    Ok(state.status(Some(&inbox)))
+}
+
+/// Unlocks this device with the passphrase, then reads the history again.
+#[tauri::command]
+async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, passphrase: String) -> CmdResult<Status> {
+    let inbox = state.inbox().await?;
+    let info = inbox.vault_info().await.map_err(err)?.ok_or("The extra lock is not on")?;
+    let v = Vault::unlock(&passphrase, &info).map_err(vault_err)?;
+    state.save_vault_key(&v)?;
+    inbox.set_vault(Some(v), info.on);
+    *state.vault.lock().unwrap() = if info.on { VaultState::On } else { VaultState::Paused };
+    reload_history(&app, &state, &inbox).await?;
+    Ok(state.status(Some(&inbox)))
+}
+
+/// Pauses the extra lock: new events use Matrix encryption only. Old sealed
+/// events still need the key, so it stays on this device.
+#[tauri::command]
+async fn vault_pause(state: State<'_, AppState>) -> CmdResult<Status> {
+    let inbox = state.inbox().await?;
+    let mut info = inbox.vault_info().await.map_err(err)?.ok_or("The extra lock is not on")?;
+    if *state.vault.lock().unwrap() != VaultState::On {
+        return Err("Unlock this device first".into());
+    }
+    info.on = false;
+    inbox.set_vault_info(&info).await.map_err(err)?;
+    let key = std::fs::read(state.vault_file()).ok().and_then(|b| Vault::from_bytes(&b));
+    inbox.set_vault(key, false);
+    *state.vault.lock().unwrap() = VaultState::Paused;
+    Ok(state.status(Some(&inbox)))
+}
+
+fn vault_err(e: VaultError) -> String {
+    match e {
+        VaultError::WrongPassphrase => "That passphrase is not right".into(),
+        other => {
+            let s = other.to_string();
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    }
+}
+
+/// A message sent from another Matrix app (Element on a phone, say) has no
+/// tasks yet, so an open To-Do Chat device makes them. The device with the
+/// smart model waits less, so it usually wins; a claim event keeps a second
+/// open device from adding the same tasks again.
+fn consider_external(app: &AppHandle, ev: &InboxEvent) {
+    let InboxEvent::Message(m) = ev else { return };
+    if !m.own || m.from_app || m.body.trim().is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (skip, since, smart) = {
+        let p = state.prefs.lock().unwrap();
+        (p.skip_external, p.external_since.unwrap_or(u64::MAX), p.smart)
+    };
+    if skip || m.ts < since || state.timeline.lock().unwrap().is_claimed(&m.event_id) {
+        return;
+    }
+    if !state.pending_external.lock().unwrap().insert(m.event_id.clone()) {
+        return; // already waiting on it
+    }
+    let smart = smart && cfg!(feature = "smart") && state.model_file().exists();
+    let jitter = now_ms() % 1000;
+    let wait = if smart { 300 + jitter } else { 2500 + jitter * 3 };
+    let app = app.clone();
+    let m = m.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        let state = app.state::<AppState>();
+        let res = handle_external(&app, &state, &m).await;
+        state.pending_external.lock().unwrap().remove(&m.event_id);
+        if let Err(e) = res {
+            tracing::warn!("could not handle a message from another app: {e}");
+        }
+    });
+}
+
+async fn handle_external(app: &AppHandle, state: &AppState, m: &MessageEvent) -> CmdResult<()> {
+    if state.timeline.lock().unwrap().is_claimed(&m.event_id) {
+        return Ok(()); // another device got there first
+    }
+    send_op(app, state, TaskOp::Claim { message: m.event_id.clone() }).await?;
+    let out = state.parse(m.body.clone()).await?;
+    let inbox = state.inbox().await?;
+    apply_parsed(app, state, &inbox, m.event_id.clone(), out, m.image.clone()).await
+}
+
+#[tauri::command]
+async fn set_external(state: State<'_, AppState>, on: bool) -> CmdResult<Status> {
+    {
+        let mut prefs = state.prefs.lock().unwrap();
+        prefs.skip_external = !on;
+        state.save_prefs(&prefs)?;
+    }
+    let inbox = state.inbox.read().await.clone();
+    Ok(state.status(inbox.as_ref()))
+}
+
 /// Adds our own message to the timeline and tells the UI its real id.
 fn record_sent(app: &AppHandle, state: &AppState, inbox: &Inbox, local_id: Option<String>, event_id: &str, body: String, image: Option<ImageRef>) {
     if let Some(local_id) = local_id {
         let _ = app.emit("chat-ack", ChatAck { local_id, id: event_id.to_string() });
     }
-    let ev = InboxEvent::Message(MessageEvent { event_id: event_id.to_string(), sender: inbox.user_id(), own: true, body, image, ts: now_ms() });
+    let ev = InboxEvent::Message(MessageEvent { event_id: event_id.to_string(), sender: inbox.user_id(), own: true, body, image, ts: now_ms(), from_app: true });
     let changes = state.timeline.lock().unwrap().apply(&ev);
     emit_changes(app, &state.timeline, changes);
 }
@@ -361,6 +573,10 @@ async fn send_image(app: AppHandle, state: State<'_, AppState>, name: String, mi
     let (event_id, image) = sent.map_err(err)?;
     let event_id = event_id.to_string();
     record_sent(&app, &state, &inbox, local_id, &event_id, caption.clone().unwrap_or_default(), image.clone());
+    if caption.is_some() {
+        // Photos cannot carry our "already parsed" mark, so claim the caption.
+        send_op(&app, &state, TaskOp::Claim { message: event_id.clone() }).await?;
+    }
     if let Some(out) = parsed? {
         apply_parsed(&app, &state, &inbox, event_id.clone(), out, image).await?;
     }
@@ -589,6 +805,13 @@ pub fn run() {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+            let mut prefs = prefs;
+            if prefs.external_since.is_none() {
+                prefs.external_since = Some(now_ms());
+                if let Ok(json) = serde_json::to_vec_pretty(&prefs) {
+                    let _ = std::fs::write(data_dir.join("prefs.json"), json);
+                }
+            }
             app.manage(AppState {
                 data_dir: data_dir.clone(),
                 inbox: tokio::sync::RwLock::new(None),
@@ -597,6 +820,8 @@ pub fn run() {
                 smart_parser: OnceLock::new(),
                 outbox: Mutex::new(Outbox::default()),
                 local_seq: AtomicU64::new(0),
+                pending_external: Mutex::new(Default::default()),
+                vault: Mutex::new(VaultState::Off),
             });
             // Log in again from the saved session, without blocking the window.
             let handle = app.handle().clone();
@@ -623,7 +848,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind, place_task, set_layout, delete_task])
+        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind, place_task, set_layout, delete_task, set_external, vault_enable, vault_unlock, vault_pause])
         .build(tauri::generate_context!())
         .expect("error while building To-Do Chat")
         .run(|app, event| {

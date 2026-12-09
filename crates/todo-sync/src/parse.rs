@@ -2,6 +2,7 @@
 //! they are easy to test without a server.
 
 use serde_json::Value;
+use crate::vault::{Vault, LOCKED_BODY, SEALED_KEY};
 use todo_core::{ImageRef, TaskEventContent, TASK_EVENT_TYPE};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,7 +14,13 @@ pub struct MessageEvent {
     pub body: String,
     pub image: Option<ImageRef>,
     pub ts: u64,
+    /// Sent by To-Do Chat itself (that device already made the tasks).
+    /// Messages from other Matrix apps have this false.
+    pub from_app: bool,
 }
+
+/// Marks a text message sent by To-Do Chat.
+pub const FROM_APP_KEY: &str = "app.todochat.parsed";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskEvent {
@@ -31,6 +38,13 @@ pub enum InboxEvent {
 
 /// Parses one timeline event. Returns `None` for events we do not show.
 pub fn parse_timeline_event(ev: &Value, own_user: &str) -> Option<InboxEvent> {
+    parse_timeline_event_with(ev, own_user, None)
+}
+
+/// Like [`parse_timeline_event`], and opens events sealed with the extra lock.
+/// Sealed task events need the key; without it they are skipped. Sealed
+/// messages show a "locked" line instead.
+pub fn parse_timeline_event_with(ev: &Value, own_user: &str, vault: Option<&Vault>) -> Option<InboxEvent> {
     let kind = ev.get("type")?.as_str()?;
     let event_id = ev.get("event_id")?.as_str()?.to_string();
     let sender = ev.get("sender")?.as_str()?.to_string();
@@ -43,16 +57,31 @@ pub fn parse_timeline_event(ev: &Value, own_user: &str) -> Option<InboxEvent> {
 
     match kind {
         TASK_EVENT_TYPE => {
+            let opened;
+            let content = match content.get("sealed").and_then(Value::as_str) {
+                Some(sealed) => {
+                    opened = serde_json::from_slice::<Value>(&vault?.open(sealed)?).ok()?;
+                    &opened
+                }
+                None => content,
+            };
             let content = TaskEventContent::from_json(content).ok()?;
             Some(InboxEvent::Task(TaskEvent { event_id, sender, content, ts }))
         }
         "m.room.message" => {
             let msgtype = content.get("msgtype")?.as_str()?;
-            let body = content.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+            let mut body = content.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some(sealed) = content.get(SEALED_KEY).and_then(Value::as_str) {
+                body = vault
+                    .and_then(|v| v.open(sealed))
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_else(|| LOCKED_BODY.to_string());
+            }
             let own = sender == own_user;
+            let from_app = content.get(FROM_APP_KEY).and_then(Value::as_bool).unwrap_or(false);
             match msgtype {
                 "m.text" | "m.notice" | "m.emote" => {
-                    Some(InboxEvent::Message(MessageEvent { event_id, sender, own, body, image: None, ts }))
+                    Some(InboxEvent::Message(MessageEvent { event_id, sender, own, body, image: None, ts, from_app }))
                 }
                 "m.image" => {
                     let image = image_ref(content);
@@ -61,7 +90,7 @@ pub fn parse_timeline_event(ev: &Value, own_user: &str) -> Option<InboxEvent> {
                         Some(f) if f != body => body,
                         _ => String::new(),
                     };
-                    Some(InboxEvent::Message(MessageEvent { event_id, sender, own, body: caption, image, ts }))
+                    Some(InboxEvent::Message(MessageEvent { event_id, sender, own, body: caption, image, ts, from_app }))
                 }
                 _ => None,
             }
@@ -114,6 +143,36 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn sealed_events_open_only_with_the_key() {
+        let (v, _) = crate::vault::Vault::create("correct horse battery").unwrap();
+        let op = TaskEventContent::new(TaskOp::Delete { id: "t1".into() }).to_json();
+        let task = json!({"type":TASK_EVENT_TYPE,"event_id":"$t","sender":"@me:x",
+            "content":{"v":1,"sealed":v.seal(&serde_json::to_vec(&op).unwrap())}});
+        assert!(parse_timeline_event(&task, "@me:x").is_none(), "no key: skipped");
+        let Some(InboxEvent::Task(t)) = parse_timeline_event_with(&task, "@me:x", Some(&v)) else { panic!() };
+        assert_eq!(t.content.op, TaskOp::Delete { id: "t1".into() });
+
+        let msg = json!({"type":"m.room.message","event_id":"$m","sender":"@me:x",
+            "content":{"msgtype":"m.text","body":LOCKED_BODY,"app.todochat.parsed":true,SEALED_KEY:v.seal(b"wifi is sunflower42")}});
+        let InboxEvent::Message(locked) = parse_timeline_event(&msg, "@me:x").unwrap() else { panic!() };
+        assert_eq!(locked.body, LOCKED_BODY);
+        let InboxEvent::Message(open) = parse_timeline_event_with(&msg, "@me:x", Some(&v)).unwrap() else { panic!() };
+        assert_eq!(open.body, "wifi is sunflower42");
+    }
+
+    #[test]
+    fn marks_messages_from_this_app() {
+        let ours = json!({"type":"m.room.message","event_id":"$1","sender":"@me:x",
+            "content":{"msgtype":"m.text","body":"buy eggs","app.todochat.parsed":true}});
+        let other = json!({"type":"m.room.message","event_id":"$2","sender":"@me:x",
+            "content":{"msgtype":"m.text","body":"buy eggs"}});
+        let InboxEvent::Message(a) = parse_timeline_event(&ours, "@me:x").unwrap() else { panic!() };
+        let InboxEvent::Message(b) = parse_timeline_event(&other, "@me:x").unwrap() else { panic!() };
+        assert!(a.from_app);
+        assert!(!b.from_app);
     }
 
     #[test]

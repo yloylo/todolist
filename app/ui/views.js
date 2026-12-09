@@ -57,7 +57,7 @@ window.TodoViews = function (ctx) {
     const rot = ((hash(t.id + 'r') * 6) - 3).toFixed(1);
     return `<article class="tile sticky free" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%;--rot:${rot}deg" data-id="${esc(t.id)}">
       <i class="tape" aria-hidden="true"></i>
-      <div class="top"><span class="title">${esc(t.title)}</span>${p.check}</div>
+      <div class="top"><span class="title">${esc(t.title)}</span>${p.more}${p.check}</div>
       ${p.sub ? `<span class="sub">${esc(p.sub)}</span>` : ''}
       <span class="strip" aria-label="${progressOf(t)}% done"><i style="width:${progressOf(t)}%"></i></span>
     </article>`;

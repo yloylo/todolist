@@ -126,6 +126,8 @@ impl Board {
                 Some(_) => Applied::Deleted(id.clone()),
                 None => Applied::Ignored,
             },
+            // Claims only matter to the timeline (see todo-sync).
+            TaskOp::Claim { .. } => Applied::Ignored,
         }
     }
 

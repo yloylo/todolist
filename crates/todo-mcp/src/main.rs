@@ -140,6 +140,13 @@ impl MatrixBackend {
     async fn start(inbox: Inbox) -> anyhow::Result<Self> {
         inbox.sync_once().await?;
         inbox.join_invites().await?;
+        // The optional extra lock: the agent needs the passphrase too.
+        if let Some(info) = inbox.vault_info().await? {
+            let pass = std::env::var("TODOCHAT_PASSPHRASE")
+                .context("your Inbox has the extra lock on: set TODOCHAT_PASSPHRASE for this agent")?;
+            let v = todo_sync::Vault::unlock(&pass, &info).map_err(|e| anyhow::anyhow!("extra lock: {e}"))?;
+            inbox.set_vault(Some(v), info.on);
+        }
         let board = Arc::new(Mutex::new(Board::new()));
         for ev in inbox.history(20_000).await? {
             if let InboxEvent::Task(t) = ev {

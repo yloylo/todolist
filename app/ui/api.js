@@ -17,6 +17,10 @@
       setColor: (id, color) => invoke('set_color', { id, color }),
       image: (mxc) => invoke('image', { mxc }),
       setSmart: (enabled) => invoke('set_smart', { enabled }),
+      setExternal: (on) => invoke('set_external', { on }),
+      vaultEnable: (passphrase) => invoke('vault_enable', { passphrase }),
+      vaultUnlock: (passphrase) => invoke('vault_unlock', { passphrase }),
+      vaultPause: () => invoke('vault_pause'),
       setStyle: (style) => invoke('set_style', { style }),
       setArchived: (id, archived) => invoke('set_archived', { id, archived }),
       setKind: (id, kind) => invoke('set_kind', { id, kind }),
@@ -31,6 +35,9 @@
   // ---------- Demo backend ----------
   const handlers = {};
   const layouts = {};
+  let demoExternal = true;
+  let demoVault = 'off';
+  let demoPass = null;
   const emit = (name, payload) => (handlers[name] || []).forEach((fn) => fn(payload));
   const iso = (d) => d.toISOString().slice(0, 10);
   const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
@@ -97,8 +104,15 @@
 
   window.api = {
     demo: true,
-    status: async () => ({ logged_in: true, user: '@demo:example.org', device: 'Demo (browser)', smart: { enabled: false, available: false }, style: { ...style } }),
+    status: async () => ({ logged_in: true, user: '@demo:example.org', device: 'Demo (browser)', smart: { enabled: false, available: false }, style: { ...style }, external: demoExternal, vault: demoVault }),
     login: async () => window.api.status(),
+    vaultEnable: async (p) => {
+      if (p.length < 8) throw 'The passphrase needs 8 or more characters';
+      if (demoPass && p !== demoPass) throw 'That passphrase is not right';
+      demoPass = p; demoVault = 'on'; return window.api.status();
+    },
+    vaultUnlock: async (p) => { if (p !== demoPass) throw 'That passphrase is not right'; demoVault = 'on'; return window.api.status(); },
+    vaultPause: async () => { demoVault = 'paused'; return window.api.status(); },
     logout: async () => {},
     load: async () => ({ messages: messages.slice(), tasks: tasks.map((t) => ({ ...t })), layouts: { ...layouts } }),
     // Like the app: the UI shows the message first; the send is acked, then
@@ -163,6 +177,7 @@
     setColor: async (tid, color) => { const t = tasks.find((x) => x.id === tid); if (t) { t.color = color || undefined; board(); } },
     image: async (mxc) => mxc,
     setSmart: async () => window.api.status(),
+    setExternal: async (on) => { demoExternal = on; return window.api.status(); },
     setArchived: async (tid, on) => { const t = tasks.find((x) => x.id === tid); if (t) { t.archived = on; board(); } },
     setKind: async (tid, kind) => { const t = tasks.find((x) => x.id === tid); if (t) { t.kind = kind; board(); } },
     deleteTask: async (tid) => { const i = tasks.findIndex((x) => x.id === tid); if (i >= 0) { tasks.splice(i, 1); board(); } },

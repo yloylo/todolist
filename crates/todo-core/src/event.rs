@@ -84,6 +84,10 @@ pub enum TaskOp {
         source_event: Option<String>,
     },
     Delete { id: TaskId },
+    /// "This device is turning that chat message into tasks." Sent before
+    /// parsing a message that came from another Matrix app, so two open
+    /// devices do not both add the same tasks.
+    Claim { message: String },
 }
 
 /// The content of an `app.todochat.task` event.

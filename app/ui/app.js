@@ -222,13 +222,14 @@
     const check = done
       ? `<button type="button" class="done-mark" aria-label="Mark ${esc(t.title)} not done" title="Not done yet" data-undo="${esc(t.id)}">${CHECK}</button>`
       : `<button type="button" class="check" aria-label="Mark ${esc(t.title)} done" data-done="${esc(t.id)}"></button>`;
-    return { c, prio, sub, cls, check };
+    const more = `<button type="button" class="tile-more" data-more="${esc(t.id)}" aria-label="Options for ${esc(t.title)}" title="Options"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>`;
+    return { c, prio, sub, cls, check, more };
   }
   function tileHtml(t) {
     const p = tileParts(t);
     return `<article class="${p.cls}" style="--c:${p.c}" data-id="${esc(t.id)}">
       ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}" draggable="false">` : ''}
-      <div class="top"><span class="title">${esc(t.title)}</span>${p.check}</div>
+      <div class="top"><span class="title">${esc(t.title)}</span>${p.more}${p.check}</div>
       <div class="meta"><span class="chip">${p.prio}</span>${p.sub ? `<span class="sub">${esc(p.sub)}</span>` : ''}</div>
     </article>`;
   }
@@ -238,7 +239,7 @@
       ${p.check}
       <div class="row-main"><span class="title">${esc(t.title)}</span>${p.sub ? `<span class="sub">${esc(p.sub)}</span>` : ''}</div>
       ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}" draggable="false">` : ''}
-      <span class="chip">${p.prio}</span>
+      <span class="chip">${p.prio}</span>${p.more}
     </article>`;
   }
   function renderKanban() {
@@ -433,6 +434,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     if (V().click(b)) return;
+    if (b.dataset.more) { const r = b.getBoundingClientRect(); openPicker(b.dataset.more, r.left, r.bottom + 6); return; }
     if (b.dataset.done) moveTo(b.dataset.done, 'done');
     else if (b.dataset.undo) moveTo(b.dataset.undo, 'todo');
     else if (b.dataset.archive) archive(b.dataset.archive, true);
@@ -731,7 +733,9 @@
       '<div class="pick-row acts">' +
       (t.column === 'done' && !isNote(t) ? '<button type="button" class="act" data-act="undo">Not done</button>' : '') +
       `<button type="button" class="act" data-act="${isNote(t) ? 'task' : 'note'}">${isNote(t) ? 'Make it a task' : 'Make it a note'}</button>` +
-      '<button type="button" class="act" data-act="archive">Archive</button></div>';
+      '<button type="button" class="act" data-act="archive">Archive</button>' +
+      '<button type="button" class="act danger" data-act="delete">Delete</button></div>' +
+      (noteWhen(t) ? `<div class="pick-when">Sent ${esc(noteWhen(t))}</div>` : '');
     picker.dataset.id = t.id;
     picker.hidden = false;
     const w = picker.offsetWidth, h = picker.offsetHeight;
@@ -750,8 +754,18 @@
     const b = e.target.closest('button');
     if (!b) return;
     const id = picker.dataset.id;
+    if (b.dataset.act === 'delete' && !b.dataset.armed) { // ask twice; there is no pop-up in the app window
+      b.dataset.armed = '1'; b.textContent = 'Click again to delete';
+      return;
+    }
     picker.hidden = true;
     const act = b.dataset.act;
+    if (act === 'delete') {
+      const t = taskById(id);
+      if (t) { t.archived = true; renderBoard(); }
+      api.deleteTask(id).then(() => toast('Deleted. The chat message stays.')).catch((err) => toast('Could not delete: ' + err));
+      return;
+    }
     if (act === 'undo') moveTo(id, 'todo');
     else if (act === 'archive') archive(id, true);
     else if (act === 'note' || act === 'task') setKind(id, act);
@@ -1030,6 +1044,8 @@
     $('#sync-device').textContent = st.device || '–';
     const smart = st.smart || {};
     setSwitch($('#smart'), smart.enabled);
+    setSwitch($('#external'), st.external !== false);
+    paintVault(st.vault || 'off');
     $('#model-status').textContent = smart.built_in === false
       ? 'This is the Lite build, with no AI model. Lite rules read dates, times and "urgent".'
       : smart.enabled
@@ -1044,6 +1060,54 @@
       : 'Your own rules need Smart parsing. Clear titles and emojis also work without it.';
     stylePreview();
   }
+  // The optional extra lock.
+  const VAULT_TEXT = {
+    off: 'Off. Matrix encryption only.',
+    on: '🔒 On. New tasks and messages are sealed on this device.',
+    paused: 'Paused. New items use Matrix encryption only. Old sealed items still open here.',
+    locked: '🔒 On, but this device is locked. Type the passphrase to read sealed items.',
+  };
+  function paintVault(v) {
+    $('#vault-state').textContent = VAULT_TEXT[v] || VAULT_TEXT.off;
+    $('#vault-state').dataset.v = v;
+    $('#vault-on').hidden = !(v === 'off' || v === 'paused');
+    $('#vault-pass2').hidden = v === 'paused';
+    $('#vault-go').textContent = v === 'paused' ? 'Turn on again' : 'Turn on';
+    $('#vault-pass').placeholder = v === 'paused' ? 'Your passphrase' : 'Passphrase (8 or more characters)';
+    $('#vault-unlock').hidden = v !== 'locked';
+    $('#vault-pause').hidden = v !== 'on';
+    $('#vault-pause').dataset.armed = '';
+    $('#vault-pause').textContent = 'Pause the extra lock';
+    $('#locked-banner').hidden = v !== 'locked';
+  }
+  function vaultErr(e) { const el = $('#vault-err'); el.textContent = e ? String(e.message || e) : ''; el.hidden = !e; }
+  async function vaultDo(fn) {
+    vaultErr(null);
+    $$('#vault-card button').forEach((b) => { b.disabled = true; });
+    try { applyStatus(await fn()); $$('#vault-card input').forEach((i) => { i.value = ''; }); }
+    catch (e) { vaultErr(e); }
+    finally { $$('#vault-card button').forEach((b) => { b.disabled = false; }); }
+  }
+  $('#vault-on').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const p = $('#vault-pass').value;
+    const again = state.status && state.status.vault === 'paused';
+    if (p.length < 8) return vaultErr('The passphrase needs 8 or more characters');
+    if (!again && p !== $('#vault-pass2').value) return vaultErr('The two passphrases are not the same');
+    vaultDo(() => api.vaultEnable(p));
+  });
+  $('#vault-unlock').addEventListener('submit', (e) => { e.preventDefault(); vaultDo(() => api.vaultUnlock($('#vault-key').value)); });
+  $('#vault-pause').addEventListener('click', (e) => {
+    const b = e.currentTarget;
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Click again to pause'; return; }
+    vaultDo(() => api.vaultPause());
+  });
+  $('#locked-banner').addEventListener('click', () => {
+    show('settings');
+    const tab = $('#settings .tab[data-tab="sync"]');
+    if (tab) tab.click();
+  });
+  $('#external').addEventListener('click', async () => applyStatus(await api.setExternal(!isOn($('#external')))));
   $('#smart').addEventListener('click', async () => applyStatus(await api.setSmart(!isOn($('#smart')))));
 
   // Title style: clear titles, emojis, your own rules.
@@ -1119,6 +1183,7 @@
         renderMessages();
       });
       api.on('chat', upsertMessage);
+      api.on('reload', () => location.reload());
       api.on('board', (tasks) => { state.tasks = tasks; renderBoard(); });
       api.on('layouts', (layouts) => { state.layouts = layouts || {}; renderBoard(); });
       api.on('completed', ({ id, title }) => { justDone = id; renderBoard(); celebrate(title); });

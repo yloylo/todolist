@@ -59,6 +59,8 @@ pub struct Timeline {
     messages: Vec<ChatMessage>,
     index: HashMap<String, usize>,
     seen: HashSet<String>,
+    /// Chat messages that some device has already turned into tasks.
+    claimed: HashSet<String>,
 }
 
 impl Timeline {
@@ -136,7 +138,27 @@ impl Timeline {
         Some(&mut self.messages[i])
     }
 
+    /// True when a device already handled this chat message (it sent a claim,
+    /// or tasks point at the message).
+    pub fn is_claimed(&self, message_id: &str) -> bool {
+        self.claimed.contains(message_id)
+    }
+
     fn apply_task(&mut self, t: &TaskEvent) -> Vec<Change> {
+        match &t.content.op {
+            TaskOp::Claim { message } => {
+                self.claimed.insert(message.clone());
+            }
+            TaskOp::Create { task } => {
+                if let Some(m) = &task.source_event {
+                    self.claimed.insert(m.clone());
+                }
+            }
+            TaskOp::Move { source_event: Some(m), .. } => {
+                self.claimed.insert(m.clone());
+            }
+            _ => {}
+        }
         let applied = self.board.apply(&t.content);
         let mut changes = Vec::new();
         match (&t.content.op, &applied) {
@@ -180,7 +202,7 @@ mod tests {
     use todo_core::{plan, LiteParser, MessageParser, PlanContext};
 
     fn msg(id: &str, body: &str) -> InboxEvent {
-        InboxEvent::Message(MessageEvent { event_id: id.into(), sender: "@me:x".into(), own: true, body: body.into(), image: None, ts: 1 })
+        InboxEvent::Message(MessageEvent { event_id: id.into(), sender: "@me:x".into(), own: true, body: body.into(), image: None, ts: 1, from_app: true })
     }
 
     fn send(tl: &mut Timeline, id: &str, body: &str) -> Vec<Change> {
@@ -206,6 +228,18 @@ mod tests {
         let r = tl.message("$b").unwrap().reply.clone().unwrap();
         assert_eq!(r.moved, vec![ReplyMove { title: "Buy eggs".into(), column: Column::Done }]);
         assert_eq!(tl.board.column(Column::Done).len(), 1);
+    }
+
+    #[test]
+    fn claims_and_task_links_mark_messages_handled() {
+        let mut tl = Timeline::new();
+        send(&mut tl, "$a", "fix bike");
+        assert!(tl.is_claimed("$a")); // a task points at it
+        tl.apply(&msg("$b", "hello there"));
+        assert!(!tl.is_claimed("$b"));
+        tl.apply_local("$c", "@me:x", TaskOp::Claim { message: "$b".into() });
+        assert!(tl.is_claimed("$b"));
+        assert_eq!(tl.board.len(), 1); // a claim changes no tasks
     }
 
     #[test]

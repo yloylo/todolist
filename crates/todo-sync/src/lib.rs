@@ -12,9 +12,11 @@
 //! is never created twice. See [`Inbox::send_text`].
 
 mod parse;
+pub mod vault;
 pub mod timeline;
 
-pub use parse::{parse_timeline_event, InboxEvent, MessageEvent, TaskEvent};
+pub use parse::{parse_timeline_event, parse_timeline_event_with, InboxEvent, MessageEvent, TaskEvent, FROM_APP_KEY};
+pub use vault::{Vault, VaultError, VaultInfo, VAULT_STATE_TYPE};
 pub use timeline::{Change, ChatMessage, Reply, Timeline};
 
 use std::path::{Path, PathBuf};
@@ -71,6 +73,8 @@ pub struct Inbox {
     online: Arc<tokio::sync::watch::Sender<bool>>,
     listening: Arc<std::sync::atomic::AtomicBool>,
     create_room: bool,
+    /// The extra lock: the key, and whether new events are sealed with it.
+    vault: Arc<std::sync::RwLock<Option<(Vault, bool)>>>,
 }
 
 impl Inbox {
@@ -98,6 +102,7 @@ impl Inbox {
             online: Arc::new(online),
             listening: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             create_room: true,
+            vault: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -164,6 +169,40 @@ impl Inbox {
         Ok(n)
     }
 
+    /// Uses this key for the extra lock. `seal` says whether new events are
+    /// sealed (false while the lock is paused; old events still open).
+    pub fn set_vault(&self, vault: Option<Vault>, seal: bool) {
+        *self.vault.write().unwrap() = vault.map(|v| (v, seal));
+    }
+
+    fn vault_key(&self) -> Option<Vault> {
+        self.vault.read().unwrap().as_ref().map(|(v, _)| v.clone())
+    }
+
+    fn sealing(&self) -> Option<Vault> {
+        self.vault.read().unwrap().as_ref().filter(|(_, seal)| *seal).map(|(v, _)| v.clone())
+    }
+
+    /// The room's extra-lock settings, if the lock was ever turned on.
+    pub async fn vault_info(&self) -> Result<Option<VaultInfo>> {
+        let room = self.room().await?;
+        let Some(raw) = room.get_state_event(StateEventType::from(VAULT_STATE_TYPE), "").await? else {
+            return Ok(None);
+        };
+        let json = match raw {
+            matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(r) => r.deserialize_as::<serde_json::Value>()?,
+            matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Stripped(r) => r.deserialize_as::<serde_json::Value>()?,
+        };
+        Ok(json.get("content").and_then(|c| serde_json::from_value(c.clone()).ok()))
+    }
+
+    /// Saves the extra-lock settings in the room (salt and check only, no secret).
+    pub async fn set_vault_info(&self, info: &VaultInfo) -> Result<()> {
+        let room = self.room().await?;
+        room.send_state_event_raw(VAULT_STATE_TYPE, "", serde_json::to_value(info)?).await?;
+        Ok(())
+    }
+
     /// Finds the Inbox room, or makes it on first use.
     ///
     /// Call after at least one sync (see [`Inbox::sync_once`]) so known rooms are loaded.
@@ -221,16 +260,18 @@ impl Inbox {
         if !self.listening.swap(true, std::sync::atomic::Ordering::SeqCst) {
             let tx = self.events.clone();
             let me = self.user_id();
+            let vault = self.vault.clone();
             self.client.add_event_handler(move |ev: Raw<AnySyncTimelineEvent>, room: Room| {
                 let tx = tx.clone();
                 let me = me.clone();
+                let key = vault.read().unwrap().as_ref().map(|(v, _)| v.clone());
                 let room_id = room_id.clone();
                 async move {
                     if room.room_id() != room_id {
                         return;
                     }
                     if let Ok(json) = ev.deserialize_as::<serde_json::Value>() {
-                        if let Some(e) = parse_timeline_event(&json, &me) {
+                        if let Some(e) = parse_timeline_event_with(&json, &me, key.as_ref()) {
                             let _ = tx.send(e);
                         }
                     }
@@ -267,6 +308,7 @@ impl Inbox {
     pub async fn history(&self, max_events: usize) -> Result<Vec<InboxEvent>> {
         let room = self.room().await?;
         let me = self.user_id();
+        let key = self.vault_key();
         let mut out = Vec::new();
         let mut from: Option<String> = None;
         loop {
@@ -275,7 +317,7 @@ impl Inbox {
             let page = room.messages(opts).await?;
             for ev in &page.chunk {
                 if let Ok(json) = ev.raw().deserialize_as::<serde_json::Value>() {
-                    if let Some(e) = parse_timeline_event(&json, &me) {
+                    if let Some(e) = parse_timeline_event_with(&json, &me, key.as_ref()) {
                         out.push(e);
                     }
                 }
@@ -293,7 +335,19 @@ impl Inbox {
     /// text and sends the task events with [`Inbox::send_ops`].
     pub async fn send_text(&self, text: &str) -> Result<OwnedEventId> {
         let room = self.room().await?;
-        let res = room.send(RoomMessageEventContent::text_plain(text)).await?;
+        // A normal text message, plus a mark that says "To-Do Chat already
+        // made the tasks for this one". Other Matrix apps show it as usual.
+        let mut content = match self.sealing() {
+            // Extra lock on: other apps see only a "locked" line.
+            Some(v) => {
+                let mut c = serde_json::to_value(RoomMessageEventContent::text_plain(vault::LOCKED_BODY))?;
+                c[vault::SEALED_KEY] = serde_json::Value::String(v.seal(text.as_bytes()));
+                c
+            }
+            None => serde_json::to_value(RoomMessageEventContent::text_plain(text))?,
+        };
+        content[parse::FROM_APP_KEY] = serde_json::Value::Bool(true);
+        let res = room.send_raw("m.room.message", content).await?;
         Ok(res.response.event_id)
     }
 
@@ -324,8 +378,13 @@ impl Inbox {
     pub async fn send_ops(&self, ops: impl IntoIterator<Item = TaskOp>) -> Result<Vec<OwnedEventId>> {
         let room = self.room().await?;
         let mut ids = Vec::new();
+        let seal = self.sealing();
         for op in ops {
-            let content = TaskEventContent::new(op).to_json();
+            let mut content = TaskEventContent::new(op).to_json();
+            if let Some(v) = &seal {
+                let plain = serde_json::to_vec(&content)?;
+                content = serde_json::json!({ "v": todo_core::event::SCHEMA_VERSION, "sealed": v.seal(&plain) });
+            }
             let res = room.send_raw(TASK_EVENT_TYPE, content).await?;
             ids.push(res.response.event_id);
         }

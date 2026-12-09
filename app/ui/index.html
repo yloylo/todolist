@@ -59,6 +59,7 @@
         <button type="button" id="q-close" class="icon-btn ghost" aria-label="Close search"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
 
+      <button type="button" id="locked-banner" class="locked-banner" hidden>🔒 Some items are sealed with the extra lock. Tap to unlock this device.</button>
       <div id="messages" class="messages" aria-live="polite"></div>
 
       <form id="composer" class="composer" autocomplete="off">
@@ -211,6 +212,28 @@
           <span>Matrix account</span><b id="sync-user">–</b>
           <span>Room</span><b>Inbox · end-to-end encrypted</b>
           <span>This device</span><b id="sync-device">–</b>
+        </div>
+        <div class="card row">
+          <div><h2>Add tasks from other Matrix apps</h2><p class="muted">Messages you send to the Inbox from another app, like Element on an iPhone, become tasks too. Any device with To-Do Chat open does it; the one with the AI model goes first.</p></div>
+          <button type="button" role="switch" id="external" class="switch" aria-checked="true" aria-label="Add tasks from other Matrix apps"><span></span></button>
+        </div>
+        <div class="card vault" id="vault-card">
+          <h2>Extra lock <span class="muted">(optional)</span></h2>
+          <p class="muted">Matrix already encrypts the Inbox. The extra lock also seals your tasks and messages with a passphrase that only your devices know, so the server sees random text even if it is hacked.</p>
+          <p class="vault-state" id="vault-state">Off</p>
+          <form id="vault-on" class="vault-form" hidden>
+            <input type="password" id="vault-pass" placeholder="Passphrase (8 or more characters)" autocomplete="new-password">
+            <input type="password" id="vault-pass2" placeholder="Type it again" autocomplete="new-password">
+            <p class="warn">If you forget this passphrase, sealed tasks are lost. Nobody can get them back.</p>
+            <button type="submit" class="primary" id="vault-go">Turn on</button>
+          </form>
+          <form id="vault-unlock" class="vault-form" hidden>
+            <input type="password" id="vault-key" placeholder="Passphrase" autocomplete="current-password">
+            <button type="submit" class="primary">Unlock this device</button>
+          </form>
+          <button type="button" id="vault-pause" class="danger" hidden>Pause the extra lock</button>
+          <p class="muted small">Photos and messages from other Matrix apps use Matrix encryption only. Agents (MCP) need the passphrase in TODOCHAT_PASSPHRASE.</p>
+          <p class="warn" id="vault-err" hidden></p>
         </div>
         <button type="button" id="logout" class="danger">Log out of this device</button>
       </div>

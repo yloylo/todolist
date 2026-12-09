@@ -545,3 +545,31 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
 .note-card .note-more { position: absolute; top: 8px; right: 8px; }
 .note-card .title { padding-right: 26px; }
 .note-card .note-time { font-size: 11px; font-weight: 600; opacity: .6; margin-bottom: -4px; }
+
+/* ---------- "..." options on cards and notes ---------- */
+.tile-more { flex-shrink: 0; width: 26px; height: 26px; border-radius: 13px; border: 0; padding: 0; margin-left: auto; background: rgba(0,0,0,.35); color: var(--fg); display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .15s; }
+.tile-more svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+.tile .top .tile-more { margin-right: 6px; }
+.tile:hover .tile-more, .tile:focus-within .tile-more, .tile.selected .tile-more { opacity: 1; }
+.tile.row .tile-more { margin-left: 4px; }
+/* Notes: the ... is always there, a bit quieter until you point at the note. */
+.note-more { opacity: .55; }
+.note-card:hover .note-more, .note-card:focus-within .note-more { opacity: 1; }
+@media (hover: none) { .tile-more { opacity: .7; } .note-more { opacity: 1; } }
+.pick-when { padding: 8px 4px 0; font-size: 12px; color: var(--muted); }
+.picker .act.danger { color: #FF8A7A; }
+.picker .act.danger[data-armed] { background: #FF6B5A; color: #000; }
+
+/* Extra lock */
+.card.vault { gap: 10px; }
+.vault-state { margin: 0; font-weight: 600; }
+.vault-state[data-v="on"], .vault-state[data-v="locked"] { color: var(--accent); }
+.vault-form { display: flex; flex-direction: column; gap: 8px; }
+.vault-form input { height: 44px; border-radius: 22px; border: 1px solid var(--line2); background: var(--field); color: var(--fg); padding: 0 18px; outline: none; }
+.vault-form input:focus { border-color: var(--accent); }
+.vault-form .primary { align-self: flex-start; padding: 0 22px; height: 44px; }
+.card .warn { color: #FFB86B; margin: 0; font-size: 13px; }
+.muted.small { font-size: 12px; margin: 0; }
+#vault-pause[data-armed="1"] { background: #FF6B5A; color: #000; }
+.locked-banner { margin: 8px 12px 0; padding: 10px 14px; border-radius: 14px; border: 1px solid var(--accent); background: #000; color: var(--fg); text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
+.locked-banner[hidden] { display: none; }
