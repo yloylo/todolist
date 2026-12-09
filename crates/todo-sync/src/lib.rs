@@ -13,6 +13,7 @@
 
 mod parse;
 pub mod vault;
+pub mod cache;
 pub mod timeline;
 
 pub use parse::{parse_timeline_event, parse_timeline_event_with, InboxEvent, MessageEvent, TaskEvent, FROM_APP_KEY};
@@ -340,6 +341,37 @@ impl Inbox {
             let page = room.messages(opts).await?;
             for ev in &page.chunk {
                 if let Ok(json) = ev.raw().deserialize_as::<serde_json::Value>() {
+                    if let Some(e) = parse_timeline_event_with(&json, &me, key.as_ref()) {
+                        out.push(e);
+                    }
+                }
+            }
+            match page.end {
+                Some(end) if !page.chunk.is_empty() && out.len() < max_events => from = Some(end),
+                _ => break,
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Like [`Inbox::history`], but stops at the first event in `known`
+    /// (for example from the local copy) and returns only the newer ones.
+    pub async fn history_since(&self, known: &std::collections::HashSet<String>, max_events: usize) -> Result<Vec<InboxEvent>> {
+        let room = self.room().await?;
+        let me = self.user_id();
+        let key = self.vault_key();
+        let mut out = Vec::new();
+        let mut from: Option<String> = None;
+        'pages: loop {
+            let mut opts = MessagesOptions::backward();
+            opts.from = from.clone();
+            let page = room.messages(opts).await?;
+            for ev in &page.chunk {
+                if let Ok(json) = ev.raw().deserialize_as::<serde_json::Value>() {
+                    if json.get("event_id").and_then(|v| v.as_str()).is_some_and(|id| known.contains(id)) {
+                        break 'pages;
+                    }
                     if let Some(e) = parse_timeline_event_with(&json, &me, key.as_ref()) {
                         out.push(e);
                     }

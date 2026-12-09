@@ -6,7 +6,7 @@
 //! `todo-llm` (optional on-device model).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -51,6 +51,10 @@ struct AppState {
     /// The extra lock, as this device sees it.
     vault: Mutex<VaultState>,
     restore_error: Mutex<Option<String>>,
+    /// Every Inbox event the timeline was built from, in order. Saved to
+    /// disk as the local copy, so the next start is instant.
+    log: Mutex<Vec<InboxEvent>>,
+    log_dirty: AtomicBool,
     last_crash: Mutex<Option<String>>,
 }
 
@@ -110,6 +114,42 @@ impl AppState {
     }
 
     /// The extra-lock key, saved on this device only.
+    fn cache_file(&self) -> PathBuf {
+        self.data_dir.join("matrix").join("inbox.cache")
+    }
+
+    /// The extra-lock key saved on this device, if any.
+    fn saved_vault_key(&self) -> Option<Vault> {
+        std::fs::read(self.vault_file()).ok().and_then(|b| Vault::from_bytes(&b))
+    }
+
+    /// Writes the local copy: sealed with the extra-lock key when this device has it.
+    fn save_cache(&self, user: &str) {
+        if user.is_empty() {
+            return;
+        }
+        self.log_dirty.store(false, Ordering::SeqCst);
+        let events = self.log.lock().unwrap().clone();
+        let key = self.saved_vault_key();
+        if let Err(e) = todo_sync::cache::save(&self.cache_file(), user, &events, key.as_ref()) {
+            tracing::warn!("could not save the local copy: {e}");
+        }
+    }
+
+    /// Opens the local copy into the timeline. True if there was one.
+    fn load_cache(&self, user: &str) -> bool {
+        let Some(events) = todo_sync::cache::load(&self.cache_file(), user, self.saved_vault_key().as_ref()) else {
+            return false;
+        };
+        let mut tl = Timeline::new();
+        for ev in &events {
+            tl.apply(ev);
+        }
+        *self.timeline.lock().unwrap() = tl;
+        *self.log.lock().unwrap() = events;
+        true
+    }
+
     fn vault_file(&self) -> PathBuf {
         self.data_dir.join("vault.key")
     }
@@ -277,14 +317,32 @@ async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
     let state = app.state::<AppState>();
     inbox.sync_once().await.map_err(err)?;
     setup_vault(&state, &inbox).await;
-    let history = inbox.history(20_000).await.map_err(err)?;
-    {
+    let known: std::collections::HashSet<String> = state.log.lock().unwrap().iter().map(|e| e.event_id().to_string()).collect();
+    let history = if known.is_empty() {
+        // No local copy: read the whole Inbox.
+        let history = inbox.history(20_000).await.map_err(err)?;
         let mut tl = Timeline::new();
         for ev in &history {
             tl.apply(ev);
         }
         *state.timeline.lock().unwrap() = tl;
-    }
+        *state.log.lock().unwrap() = history.clone();
+        history
+    } else {
+        // The local copy is already on screen: add only the newer events.
+        let new = inbox.history_since(&known, 20_000).await.map_err(err)?;
+        let mut changes = Vec::new();
+        {
+            let mut tl = state.timeline.lock().unwrap();
+            for ev in &new {
+                changes.extend(tl.apply(ev));
+            }
+        }
+        state.log.lock().unwrap().extend(new.iter().cloned());
+        emit_changes(&app, &state.timeline, changes);
+        new
+    };
+    state.save_cache(&inbox.user_id());
     *state.inbox.write().await = Some(inbox.clone());
     // Messages sent from other Matrix apps while no device was open.
     for ev in &history {
@@ -299,6 +357,8 @@ async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
                 Ok(ev) => {
                     let state = app2.state::<AppState>();
                     let changes = state.timeline.lock().unwrap().apply(&ev);
+                    state.log.lock().unwrap().push(ev.clone());
+                    state.log_dirty.store(true, Ordering::SeqCst);
                     emit_changes(&app2, &state.timeline, changes);
                     consider_external(&app2, &ev);
                 }
@@ -314,6 +374,20 @@ async fn start_session(app: AppHandle, inbox: Inbox) -> CmdResult<()> {
             let _ = app3.emit("sync", SyncState { online: *online.borrow() });
             if online.changed().await.is_err() {
                 break;
+            }
+        }
+    });
+    let app4 = app.clone();
+    let user = inbox.user_id();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let state = app4.state::<AppState>();
+            if state.inbox.read().await.is_none() {
+                break;
+            }
+            if state.log_dirty.load(Ordering::SeqCst) {
+                state.save_cache(&user);
             }
         }
     });
@@ -343,6 +417,8 @@ async fn logout(state: State<'_, AppState>) -> CmdResult<()> {
         inbox.logout().await.map_err(err)?;
     }
     *state.timeline.lock().unwrap() = Timeline::new();
+    state.log.lock().unwrap().clear();
+    let _ = std::fs::remove_file(state.cache_file());
     let _ = std::fs::remove_file(state.vault_file());
     *state.vault.lock().unwrap() = VaultState::Off;
     Ok(())
@@ -410,6 +486,8 @@ async fn reload_history(app: &AppHandle, state: &AppState, inbox: &Inbox) -> Cmd
         tl.apply(ev);
     }
     *state.timeline.lock().unwrap() = tl;
+    *state.log.lock().unwrap() = history;
+    state.save_cache(&inbox.user_id());
     let _ = app.emit("reload", ());
     Ok(())
 }
@@ -841,6 +919,8 @@ pub fn run() {
                 pending_external: Mutex::new(Default::default()),
                 vault: Mutex::new(VaultState::Off),
                 restore_error: Mutex::new(None),
+                log: Mutex::new(Vec::new()),
+                log_dirty: AtomicBool::new(false),
                 last_crash: Mutex::new(last_crash),
             });
             // Log in again from the saved session, without blocking the window.
@@ -856,6 +936,8 @@ pub fn run() {
                 };
                 if let Some(inbox) = restored {
                     let h = handle.clone();
+                    // Show the local copy at once; start_session adds what is new.
+                    h.state::<AppState>().load_cache(&inbox.user_id());
                     // Mark as logged in now; history loads in the background.
                     *h.state::<AppState>().inbox.write().await = Some(inbox.clone());
                     tauri::async_runtime::spawn(async move {
@@ -886,6 +968,10 @@ pub fn run() {
                 tauri::async_runtime::block_on(async move {
                     let state = app.state::<AppState>();
                     let _ = tokio::time::timeout(Duration::from_secs(4), flush_outbox(&app, &state)).await;
+                    let user = state.inbox.read().await.as_ref().map(|i| i.user_id());
+                    if let Some(user) = user {
+                        state.save_cache(&user);
+                    }
                 });
             }
         });

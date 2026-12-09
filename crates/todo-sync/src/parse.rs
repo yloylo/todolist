@@ -1,11 +1,12 @@
 //! Turning raw (decrypted) timeline JSON into Inbox events. Pure functions, so
 //! they are easy to test without a server.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use crate::vault::{Vault, LOCKED_BODY, SEALED_KEY};
 use todo_core::{ImageRef, TaskEventContent, TASK_EVENT_TYPE};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageEvent {
     pub event_id: String,
     pub sender: String,
@@ -22,7 +23,7 @@ pub struct MessageEvent {
 /// Marks a text message sent by To-Do Chat.
 pub const FROM_APP_KEY: &str = "app.todochat.parsed";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskEvent {
     pub event_id: String,
     pub sender: String,
@@ -30,10 +31,19 @@ pub struct TaskEvent {
     pub ts: u64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InboxEvent {
     Message(MessageEvent),
     Task(TaskEvent),
+}
+
+impl InboxEvent {
+    pub fn event_id(&self) -> &str {
+        match self {
+            InboxEvent::Message(m) => &m.event_id,
+            InboxEvent::Task(t) => &t.event_id,
+        }
+    }
 }
 
 /// Parses one timeline event. Returns `None` for events we do not show.
