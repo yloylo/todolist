@@ -6,30 +6,49 @@ window.TodoViews = function (ctx) {
   const hash = (s) => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967295; };
   const placeOf = (t, view) => (t.places || {})[view];
   const progressOf = (t) => (t.column === 'done' ? 100 : Math.max(t.progress || 0, t.column === 'doing' ? 15 : 0));
+  const ROOM_COLORS = ['#C3B5FF', '#FFE27A', '#FFA8D9', '#9EEBC0', '#9FD8FF', '#FF9F8A', '#C6FF3D'];
   const ringHtml = (t, c) => {
     const p = progressOf(t);
     return `<span class="pring" style="--p:${p};--c:${c}" title="${p}% done"><b>${p}</b></span>`;
   };
 
   // ---------------- Desk ----------------
-  // Three zones: the pile (new), the desk (doing) and a slim out tray (done).
-  const DESK = { pile: [0, 0.36], desk: [0.36, 0.89], tray: [0.89, 1] };
-  const zoneOfCol = { todo: 'pile', doing: 'desk', done: 'tray' };
-  const zoneAt = (x) => (x < DESK.pile[1] ? 'pile' : x < DESK.desk[1] ? 'desk' : 'tray');
-
-  function deskSpot(t, i, zone) {
+  // Areas side by side: the pile (new), one or more work areas (doing) and a
+  // slim out tray (done). Edit desk: rename, recolor, resize, add, delete.
+  const DEFAULT_DESK = { zones: [
+    { id: 'pile', name: '📥 The pile', w: 0.36, role: 'pile', color: '#C3B5FF' },
+    { id: 'desk', name: '🖐️ On my desk', w: 0.53, role: 'work', color: '#FFE27A' },
+    { id: 'tray', name: '📤 Done', w: 0.11, role: 'tray', color: '#C6FF3D' },
+  ] };
+  let editDesk = false;
+  const ZONE_HINT = { pile: 'New things land here.', work: 'Slide right as you get further.' };
+  function deskZones() {
+    const l = state.layouts && state.layouts.desk;
+    const zones = l && Array.isArray(l.zones) && l.zones.length ? l.zones : DEFAULT_DESK.zones;
+    const total = zones.reduce((n, z) => n + (+z.w || 0), 0) || 1;
+    let x = 0;
+    return zones.map((z) => { const w = (+z.w || 0) / total; const out = { ...z, x, w }; x += w; return out; });
+  }
+  const zoneAt = (zones, x) => zones.find((z) => x < z.x + z.w) || zones[zones.length - 1];
+  // A saved spot is the note's left edge; look a little to its right so
+  // rounding never drops it into the area before.
+  const zoneOfSpot = (zones, p) => zoneAt(zones, p[0] + 0.01);
+  const workSpan = (zones) => {
+    const work = zones.filter((z) => z.role === 'work');
+    return work.length ? [work[0].x, work[work.length - 1].x + work[work.length - 1].w] : [0, 1];
+  };
+  function deskSpot(t, i, z, zones) {
     const p = placeOf(t, 'desk');
-    if (p && zoneAt(p[0]) === zone) return p;
-    // Auto layout: a loose grid in the zone, a bit messy like a real desk.
+    if (p && zoneOfSpot(zones, p).id === z.id) return p;
+    // Auto layout: a loose grid in the area, a bit messy like a real desk.
     // Spacing comes from the real board size so notes do not overlap.
     const box = document.getElementById('columns');
     const W = Math.max(300, (box && box.clientWidth) || 900), H = Math.max(400, (box && box.clientHeight) || 700);
     const noteW = (W < 700 ? 118 : 146) / W, noteH = (W < 700 ? 100 : 118) / H;
-    const [a, b] = DESK[zone];
-    const per = Math.max(1, Math.floor((b - a - 0.01) / noteW));
-    const w = (b - a) / per;
-    const x = a + w * (i % per) + Math.max(0, w - noteW) * (0.3 + hash(t.id) * 0.4);
-    return [Math.min(x, b - noteW), 0.1 + Math.floor(i / per) * noteH * 1.12 + hash(t.id + 'y') * 0.02];
+    const per = Math.max(1, Math.floor((z.w - 0.01) / noteW));
+    const w = z.w / per;
+    const x = z.x + w * (i % per) + Math.max(0, w - noteW) * (0.3 + hash(t.id) * 0.4);
+    return [Math.max(z.x, Math.min(x, z.x + z.w - noteW)), 0.1 + Math.floor(i / per) * noteH * 1.12 + hash(t.id + 'y') * 0.02];
   }
   function stickyHtml(t, at) {
     const p = tileParts(t);
@@ -41,31 +60,119 @@ window.TodoViews = function (ctx) {
       <span class="strip" aria-label="${progressOf(t)}% done"><i style="width:${progressOf(t)}%"></i></span>
     </article>`;
   }
+  const nameIn = (kind, id, name) => `<input class="name-in" data-name-for="${kind}:${esc(id)}" value="${esc(name)}" maxlength="40" aria-label="Name" enterkeyhint="done">`;
+  const armBtn = (attr, id, label) => `<button type="button" class="rt" ${attr}="${esc(id)}" aria-label="${label}" title="${label}">×</button>`;
   function renderDesk() {
+    const zones = deskZones();
     const items = live();
-    const pile = items.filter((t) => t.column === 'todo');
-    const desk = items.filter((t) => t.column === 'doing');
+    const pileZ = zones.find((z) => z.role === 'pile');
+    const works = zones.filter((z) => z.role === 'work');
     const done = items.filter((t) => t.column === 'done');
-    const z = (k) => `left:${DESK[k][0] * 100}%;width:${(DESK[k][1] - DESK[k][0]) * 100}%`;
-    return `<div class="freeboard desk-board" data-view="desk">
-      <section class="zone pile" style="${z('pile')}"><h3>📥 The pile <span>${pile.length}</span></h3><p>New things land here.</p></section>
-      <section class="zone deskz" style="${z('desk')}"><h3>🖐️ On my desk <span>${desk.length}</span></h3><p>Slide right as you get further.</p></section>
-      <section class="zone tray" style="${z('tray')}" data-col="done" title="Drop here to finish">
-        <h3>📤</h3><b class="tray-n">${done.length}</b><span class="tray-l">done</span>
-        <div class="tray-stack">${done.slice(-3).map((t, i) => `<i style="--i:${i}" title="${esc(t.title)}"></i>`).join('')}</div>
-      </section>
-      ${pile.map((t, i) => stickyHtml(t, deskSpot(t, i, 'pile'))).join('')}
-      ${desk.map((t, i) => stickyHtml(t, deskSpot(t, i, 'desk'))).join('')}
-    </div>`;
+    const inZone = {}; // zone id -> tasks
+    for (const t of items) {
+      if (t.column === 'done') continue;
+      let z;
+      if (t.column === 'todo') z = pileZ || works[0];
+      else {
+        const p = placeOf(t, 'desk');
+        const at = p && zoneOfSpot(zones, p);
+        z = at && at.role === 'work' ? at : works[0] || pileZ;
+      }
+      if (z) (inZone[z.id] = inZone[z.id] || []).push(t);
+    }
+    const zoneHtml = zones.map((z, i) => {
+      const style = `--c:${z.color};left:${z.x * 100}%;width:calc(${z.w * 100}% - ${i < zones.length - 1 ? 8 : 0}px)`;
+      const tools = editDesk ? `<span class="room-tools"><button type="button" class="rt" data-zone-color="${esc(z.id)}" aria-label="Change color" style="background:${z.color}"></button>${z.role === 'work' && works.length > 1 ? armBtn('data-zone-delete', z.id, 'Delete area') : ''}</span>` : '';
+      const name = editDesk ? nameIn('zone', z.id, z.name) : `<span class="zname" data-rename="zone:${esc(z.id)}" title="Double-click to rename">${esc(z.name)}</span>`;
+      const split = editDesk && i < zones.length - 1 ? `<span class="zsplit" data-zsplit="${i}" style="left:calc(${(z.x + z.w) * 100}% - 8px)" aria-label="Drag to resize" title="Drag to resize"></span>` : '';
+      if (z.role === 'tray') {
+        return `<section class="zone tray" style="${style}" data-col="done" title="Drop here to finish">
+          ${editDesk ? `<div class="zone-edit">${name}${tools}</div>` : ''}
+          <h3 aria-hidden="true">${esc([...z.name][0] || '📤')}</h3><b class="tray-n">${done.length}</b><span class="tray-l">${esc(z.name.replace(/^\S+\s/, '') || 'done')}</span>
+          <div class="tray-stack">${done.slice(-3).map((t, k) => `<i style="--i:${k}" title="${esc(t.title)}"></i>`).join('')}</div></section>${split}`;
+      }
+      const n = (inZone[z.id] || []).length;
+      return `<section class="zone ${z.role === 'pile' ? 'pile' : 'deskz'}" style="${style}">
+        <h3>${name} <span>${n}</span>${tools}</h3>${editDesk ? '' : `<p>${ZONE_HINT[z.role] || ''}</p>`}</section>${split}`;
+    }).join('');
+    const notes = editDesk ? '' : zones.filter((z) => z.role !== 'tray').map((z) => (inZone[z.id] || []).map((t, i) => stickyHtml(t, deskSpot(t, i, z, zones))).join('')).join('');
+    return `<div class="house-bar"><button type="button" class="mini${editDesk ? ' on' : ''}" data-edit-desk>${editDesk ? 'Done editing' : 'Edit desk'}</button>${editDesk ? '<button type="button" class="mini" data-add-zone>+ Add area</button><button type="button" class="mini" data-reset-desk>Reset</button><span class="muted">Type to rename. Drag the bars between areas to resize.</span>' : '<span class="muted">Drop a note in the tray to finish it.</span>'}</div>
+      <div class="freeboard desk-board${editDesk ? ' editing' : ''}" data-view="desk">${zoneHtml}${notes}</div>`;
   }
   function dropDesk(t, x, y, w) {
-    const cx = x + w / 2; // the zone is decided by the middle of the note
-    const zone = zoneAt(cx);
-    if (zone === 'tray') { place(t, 'desk', null, 100, 'done'); return; }
-    if (zone === 'pile') { place(t, 'desk', [x, y], 0, 'todo'); return; }
-    const [a, b] = DESK.desk;
+    const zones = deskZones();
+    const cx = x + w / 2; // the area is decided by the middle of the note
+    const z = zoneAt(zones, cx);
+    if (z.role === 'tray') { place(t, 'desk', null, 100, 'done'); return; }
+    if (z.role === 'pile') { place(t, 'desk', [Math.min(x, z.x + z.w - 0.02), y], 0, 'todo'); return; }
+    const [a, b] = workSpan(zones);
     const progress = Math.round(clamp(5 + ((cx - a) / (b - a)) * 90, 5, 95));
-    place(t, 'desk', [x, y], progress, 'doing');
+    place(t, 'desk', [Math.max(x, z.x + 0.002), y], progress, 'doing');
+  }
+  function saveDesk(d) {
+    state.layouts = Object.assign({}, state.layouts, { desk: d });
+    renderBoard();
+    api.setLayout('desk', d).catch((err) => toast('Could not save the desk: ' + err));
+  }
+  const copyDesk = () => ({ zones: deskZones().map(({ x, ...z }) => ({ ...z, w: +z.w.toFixed(4) })) });
+  function focusName(key) {
+    const el = document.querySelector(`[data-name-for="${CSS.escape(key)}"]`);
+    if (el) { el.focus(); el.select(); }
+  }
+  function deskClick(b) {
+    if ('editDesk' in b.dataset) { editDesk = !editDesk; renderBoard(); return true; }
+    if ('addZone' in b.dataset) {
+      const d = copyDesk();
+      const id = 'z' + Date.now().toString(36);
+      const tray = d.zones.findIndex((z) => z.role === 'tray');
+      const at = tray < 0 ? d.zones.length : tray;
+      // Make room: every area gives a little.
+      d.zones.forEach((z) => { z.w *= 0.8; });
+      d.zones.splice(at, 0, { id, name: '✨ New area', w: 0.2, role: 'work', color: ROOM_COLORS[d.zones.length % ROOM_COLORS.length] });
+      saveDesk(d); focusName('zone:' + id); return true;
+    }
+    if ('resetDesk' in b.dataset) { if (arm(b, 'Sure?')) saveDesk(JSON.parse(JSON.stringify(DEFAULT_DESK))); return true; }
+    if (b.dataset.zoneColor) {
+      const d = copyDesk(); const z = d.zones.find((x) => x.id === b.dataset.zoneColor);
+      if (z) { z.color = ROOM_COLORS[(ROOM_COLORS.indexOf(z.color) + 1) % ROOM_COLORS.length]; saveDesk(d); }
+      return true;
+    }
+    if (b.dataset.zoneDelete) {
+      if (!arm(b, 'Delete?')) return true;
+      const d = copyDesk(); d.zones = d.zones.filter((x) => x.id !== b.dataset.zoneDelete); saveDesk(d);
+      return true;
+    }
+    return false;
+  }
+  // Ask twice instead of a pop-up (the app window has no confirm dialog).
+  function arm(b, label) {
+    if (b.dataset.armed) return true;
+    b.dataset.armed = '1'; b.dataset.was = b.textContent; b.textContent = label; b.classList.add('armed');
+    setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = b.dataset.was; b.classList.remove('armed'); } }, 3000);
+    return false;
+  }
+  // Drag the bar between two areas to change their widths.
+  function zonePointer(e) {
+    const bar = e.target.closest('.zsplit');
+    if (!bar || e.button !== 0) return false;
+    const i = +bar.dataset.zsplit;
+    const board = bar.parentElement.getBoundingClientRect();
+    const d = copyDesk();
+    const [l, r] = [d.zones[i], d.zones[i + 1]];
+    const start = { x: e.clientX, l: l.w, r: r.w };
+    const els = [...bar.parentElement.querySelectorAll('.zone')];
+    const move = (ev) => {
+      const dx = (ev.clientX - start.x) / board.width;
+      const pair = start.l + start.r;
+      l.w = Math.round(clamp(start.l + dx, 0.06, pair - 0.06) * 100) / 100; r.w = +(pair - l.w).toFixed(4);
+      let x = 0; const total = d.zones.reduce((n, z) => n + z.w, 0);
+      d.zones.forEach((z, k) => { const el = els[k]; if (el) { el.style.left = (x / total) * 100 + '%'; el.style.width = `calc(${(z.w / total) * 100}% - ${k < d.zones.length - 1 ? 8 : 0}px)`; } x += z.w; if (k === i) bar.style.left = `calc(${(x / total) * 100}% - 8px)`; });
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); saveDesk(d); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    e.preventDefault();
+    return true;
   }
 
   // ---------------- Orbit ----------------
@@ -116,7 +223,6 @@ window.TodoViews = function (ctx) {
   // ---------------- House ----------------
   // Rooms are lands. You can move, resize, rename, recolor, add and delete
   // them (Edit rooms). The layout syncs like tasks do.
-  const ROOM_COLORS = ['#C3B5FF', '#FFE27A', '#FFA8D9', '#9EEBC0', '#9FD8FF', '#FF9F8A'];
   const DEFAULT_HOUSE = { rooms: [
     { id: 'office', name: '💼 Office', x: 0, y: 0, w: 0.36, h: 0.5, color: '#C3B5FF' },
     { id: 'kitchen', name: '🍳 Kitchen', x: 0.36, y: 0, w: 0.32, h: 0.5, color: '#FFE27A' },
@@ -155,8 +261,8 @@ window.TodoViews = function (ctx) {
     const done = items.length - open.length;
     const counts = {};
     const rooms = h.rooms.map((r) => `<section class="room${r.role === 'door' ? ' door' : ''}" style="--c:${r.color};left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%" data-room="${esc(r.id)}" ${r.role === 'door' ? 'data-col="done"' : ''}>
-        <header class="room-head"><span class="room-name">${esc(r.name)}</span>${r.role === 'door' ? `<span class="room-n">${done} done</span>` : ''}
-        ${editRooms ? `<span class="room-tools"><button type="button" class="rt" data-room-color="${esc(r.id)}" aria-label="Change color" style="background:${r.color}"></button><button type="button" class="rt" data-room-rename="${esc(r.id)}" aria-label="Rename">✎</button>${r.role === 'door' ? '' : `<button type="button" class="rt" data-room-delete="${esc(r.id)}" aria-label="Delete room">×</button>`}</span>` : ''}</header>
+        <header class="room-head">${editRooms ? nameIn('room', r.id, r.name) : `<span class="room-name" data-rename="room:${esc(r.id)}" title="Double-click to rename">${esc(r.name)}</span>`}${r.role === 'door' ? `<span class="room-n">${done} done</span>` : ''}
+        ${editRooms ? `<span class="room-tools"><button type="button" class="rt" data-room-color="${esc(r.id)}" aria-label="Change color" style="background:${r.color}"></button>${r.role === 'door' ? '' : armBtn('data-room-delete', r.id, 'Delete room')}</span>` : ''}</header>
         ${editRooms ? '<span class="room-size" aria-label="Resize room"></span>' : ''}
       </section>`).join('');
     const nodes = editRooms ? '' : open.map((t) => {
@@ -164,7 +270,7 @@ window.TodoViews = function (ctx) {
       const at = houseSpot(t, counts);
       return `<article class="tile hpill free" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%" data-id="${esc(t.id)}">${ringHtml(t, p.c)}<span class="title">${esc(t.title)}</span></article>`;
     }).join('');
-    return `<div class="house-bar"><button type="button" class="mini${editRooms ? ' on' : ''}" data-edit-rooms>${editRooms ? 'Done editing' : 'Edit rooms'}</button>${editRooms ? '<button type="button" class="mini" data-add-room>+ Add room</button><button type="button" class="mini" data-reset-rooms>Reset</button><span class="muted">Drag a room by its name. Drag the corner to resize.</span>' : '<span class="muted">Walk a task out the door to finish it.</span>'}</div>
+    return `<div class="house-bar"><button type="button" class="mini${editRooms ? ' on' : ''}" data-edit-rooms>${editRooms ? 'Done editing' : 'Edit rooms'}</button>${editRooms ? '<button type="button" class="mini" data-add-room>+ Add room</button><button type="button" class="mini" data-reset-rooms>Reset</button><span class="muted">Type to rename. Drag a room by its top bar. Drag the corner to resize.</span>' : '<span class="muted">Walk a task out the door to finish it.</span>'}</div>
       <div class="freeboard house-board${editRooms ? ' editing' : ''}" data-view="house">${rooms}${nodes}</div>`;
   }
   function dropHouse(t, x, y, w, h) {
@@ -187,38 +293,32 @@ window.TodoViews = function (ctx) {
     if ('editRooms' in b.dataset) { editRooms = !editRooms; renderBoard(); return true; }
     if ('addRoom' in b.dataset) {
       const h = copyHouse();
-      const name = prompt('Name of the new room (a land)?', '🛋️ Living room');
-      if (!name) return true;
-      h.rooms.push({ id: 'r' + Date.now().toString(36), name: name.slice(0, 40), x: 0.3, y: 0.3, w: 0.3, h: 0.3, color: ROOM_COLORS[h.rooms.length % ROOM_COLORS.length] });
-      saveHouse(h); return true;
+      const id = 'r' + Date.now().toString(36);
+      h.rooms.push({ id, name: '🛋️ New room', x: 0.3, y: 0.3, w: 0.3, h: 0.3, color: ROOM_COLORS[h.rooms.length % ROOM_COLORS.length] });
+      saveHouse(h); focusName('room:' + id); return true;
     }
-    if ('resetRooms' in b.dataset) { if (confirm('Go back to the default rooms?')) saveHouse(JSON.parse(JSON.stringify(DEFAULT_HOUSE))); return true; }
+    if ('resetRooms' in b.dataset) { if (arm(b, 'Sure?')) saveHouse(JSON.parse(JSON.stringify(DEFAULT_HOUSE))); return true; }
     const h = copyHouse();
     const find = (id) => h.rooms.find((r) => r.id === id);
-    if (b.dataset.roomRename) {
-      const r = find(b.dataset.roomRename);
-      const name = r && prompt('Rename room', r.name);
-      if (name) { r.name = name.slice(0, 40); saveHouse(h); }
-      return true;
-    }
     if (b.dataset.roomColor) {
       const r = find(b.dataset.roomColor);
       if (r) { r.color = ROOM_COLORS[(ROOM_COLORS.indexOf(r.color) + 1) % ROOM_COLORS.length]; saveHouse(h); }
       return true;
     }
     if (b.dataset.roomDelete) {
-      const r = find(b.dataset.roomDelete);
-      if (r && confirm(`Delete "${r.name}"? Tasks in it stay; they move to another room.`)) { h.rooms = h.rooms.filter((x) => x !== r); saveHouse(h); }
+      if (!arm(b, 'Delete?')) return true;
+      h.rooms = h.rooms.filter((x) => x.id !== b.dataset.roomDelete); saveHouse(h);
       return true;
     }
     return false;
   }
   // Move (by the name bar) or resize (by the corner) a room while editing.
   function roomPointer(e) {
+    if (editDesk && zonePointer(e)) return true;
     if (!editRooms || e.button !== 0) return false;
     const head = e.target.closest('.room-head');
     const size = e.target.closest('.room-size');
-    if ((!head && !size) || e.target.closest('button')) return false;
+    if ((!head && !size) || e.target.closest('button, input')) return false;
     const el = e.target.closest('.room');
     const board = el.parentElement.getBoundingClientRect();
     const h = copyHouse();
@@ -353,7 +453,20 @@ window.TodoViews = function (ctx) {
     has: (v) => v in renderers,
     render: (v) => renderers[v](),
     dropFree,
-    click: (b) => houseClick(b) || focusClick(b),
+    click: (b) => deskClick(b) || houseClick(b) || focusClick(b),
     roomPointer,
+    // A name box was changed (Edit desk / Edit rooms).
+    rename(input) {
+      const [kind, id] = (input.dataset.nameFor || '').split(':');
+      const name = input.value.trim().slice(0, 40);
+      if (!name) { input.value = input.defaultValue; return; }
+      if (kind === 'zone') { const d = copyDesk(); const z = d.zones.find((x) => x.id === id); if (z && z.name !== name) { z.name = name; saveDesk(d); } }
+      if (kind === 'room') { const h = copyHouse(); const r = h.rooms.find((x) => x.id === id); if (r && r.name !== name) { r.name = name; saveHouse(h); } }
+    },
+    // Double-click a name outside edit mode: open edit mode on that name.
+    startRename(key) {
+      if (key.startsWith('zone:')) editDesk = true; else editRooms = true;
+      renderBoard(); focusName(key);
+    },
   };
 };

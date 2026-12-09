@@ -38,11 +38,11 @@
           <button type="button" id="open-settings" class="icon-btn" aria-label="Settings">
             <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
           </button>
-          <button type="button" id="toggle-notes" class="board-btn" aria-pressed="false" title="Show notes">
+          <button type="button" id="toggle-notes" class="board-btn" aria-pressed="false" aria-label="Notes" title="Notes">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>
             <span class="lbl">Notes</span>
           </button>
-          <button type="button" id="toggle-board" class="board-btn" aria-pressed="true">
+          <button type="button" id="toggle-board" class="board-btn" aria-pressed="true" aria-label="Board" title="Board">
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>
             <span class="lbl">Board</span>
           </button>
@@ -82,6 +82,7 @@
 
     <aside id="board" aria-label="Board">
       <div class="board-inner">
+        <div class="splitter" data-split="board" role="separator" aria-orientation="vertical" aria-label="Resize chat and board" tabindex="0"></div>
         <header class="bar">
           <h2>Board</h2>
           <div class="viewpick">
@@ -114,6 +115,7 @@
 
     <aside id="notes-panel" aria-label="Notes">
       <div class="notes-inner">
+        <div class="splitter" data-split="notes" role="separator" aria-orientation="vertical" aria-label="Resize notes" tabindex="0"></div>
         <header class="bar">
           <h2>Notes</h2>
           <span id="note-count" class="muted"></span>

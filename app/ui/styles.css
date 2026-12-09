@@ -320,8 +320,8 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
 .zone h3 { margin: 0; font-size: 14px; font-weight: 800; display: flex; gap: 8px; align-items: center; }
 .zone h3 span { font-size: 12px; color: var(--muted); font-weight: 700; }
 .zone p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
-.zone.pile { color: #C3B5FF; border-color: color-mix(in srgb, #C3B5FF 22%, transparent); width: calc(36% - 8px) !important; }
-.zone.deskz { color: #FFE27A; border-color: color-mix(in srgb, #FFE27A 22%, transparent); background: radial-gradient(ellipse at 50% 35%, color-mix(in srgb, #FFE27A 7%, #0A0A0A), #050505 75%); width: calc(53% - 8px) !important; }
+.zone.pile { color: #C3B5FF; border-color: color-mix(in srgb, #C3B5FF 22%, transparent); }
+.zone.deskz { color: #FFE27A; border-color: color-mix(in srgb, #FFE27A 22%, transparent); background: radial-gradient(ellipse at 50% 35%, color-mix(in srgb, #FFE27A 7%, #0A0A0A), #050505 75%); }
 .zone.tray { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, #000), #000); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 4px; text-align: center; }
 .zone.tray h3 { font-size: 20px; }
 .tray-n { font-size: 22px; font-weight: 800; color: var(--accent); }
@@ -437,9 +437,7 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
 .notes-scroll .notes { columns: 1; max-width: none; }
 .notes-scroll .hint { margin: 12px 4px; }
 /* All three open: the board gives up some width so the chat stays usable. */
-.board-open.notes-open { --board-w: clamp(480px, calc(100vw - 380px - var(--notes-w)), 800px); }
 .board-open.notes-open .board-inner { transition: width .35s var(--ease); }
-@media (max-width: 1180px) { #app { --notes-w: 300px; } }
 @media (max-width: 860px) {
   #notes-panel { position: fixed; inset: 0; width: 100% !important; transform: translateX(100%); transition: transform .35s var(--ease); z-index: 12; }
   .notes-open #notes-panel { transform: none; }
@@ -447,4 +445,47 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
   .view-menu { width: min(280px, calc(100vw - 32px)); }
 }
 @media (prefers-reduced-motion: reduce) { #notes-panel, .view-menu { transition: none; animation: none; } }
-@media (min-width: 861px) and (max-width: 1500px) { .board-open.notes-open .board-btn { padding: 0; width: 44px; justify-content: center; } .board-open.notes-open .board-btn .lbl { display: none; } }
+
+/* ---------- Icon-only Notes / Board buttons ---------- */
+.board-btn { padding: 0; width: 44px; justify-content: center; position: relative; }
+.board-btn .lbl { display: none; }
+.board-btn svg { width: 18px; height: 18px; }
+#toggle-notes[data-n]:not([data-n=""])::after { content: attr(data-n); position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: #C3B5FF; color: #000; font-size: 10px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+
+/* ---------- Resizable panels ---------- */
+.notes-inner { position: relative; }
+.splitter { position: absolute; left: 0; top: 0; bottom: 0; width: 8px; margin-left: -1px; cursor: col-resize; z-index: 30; touch-action: none; }
+.splitter::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: transparent; transition: background .15s; }
+.splitter:hover::after, .splitter:focus-visible::after, .resizing .splitter::after { background: var(--accent); }
+.splitter:focus-visible { outline: none; }
+.resizing, .resizing * { cursor: col-resize !important; user-select: none !important; }
+.resizing #board, .resizing #notes-panel, .resizing .board-inner { transition: none !important; }
+@media (max-width: 860px) { .splitter { display: none; } }
+
+/* ---------- Editing Desk areas and House rooms ---------- */
+.zone h3 { flex-wrap: nowrap; }
+.zone .zname, .room-name { cursor: text; }
+.zone .room-tools { margin-left: auto; }
+.name-in { min-width: 0; flex: 1; height: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid #333; background: #000; color: var(--c, var(--fg)); font: inherit; font-size: 13px; font-weight: 800; }
+.name-in:focus { outline: none; border-color: var(--c, var(--accent)); }
+.room-head .name-in { max-width: 70%; }
+.zone.pile, .zone.deskz { width: auto; color: var(--c); border-color: color-mix(in srgb, var(--c) 24%, transparent); }
+.zone.deskz { background: radial-gradient(ellipse at 50% 35%, color-mix(in srgb, var(--c) 7%, #0A0A0A), #050505 75%); }
+.zone.tray { color: var(--c); border-color: color-mix(in srgb, var(--c) 45%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--c) 10%, #000), #000); }
+.zone.tray .tray-n { color: var(--c); }
+.zone-edit { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; padding: 0 4px; box-sizing: border-box; }
+.zone-edit .name-in { flex: none; font-size: 11px; padding: 0 4px; }
+.zone-edit .room-tools { margin: 0 auto; }
+.editing .zone { padding-top: 10px; }
+.zsplit { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 5; cursor: col-resize; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.zsplit::after { content: ""; width: 4px; height: 48px; border-radius: 2px; background: #444; transition: background .15s, height .15s; }
+.zsplit:hover::after { background: var(--accent); height: 80px; }
+.rt.armed { width: auto; padding: 0 8px; background: #FF6B5A; border-color: #FF6B5A; color: #000; font-size: 11px; font-weight: 800; }
+.mini.armed { background: #FF6B5A; border-color: #FF6B5A; color: #000; }
+
+/* ---------- Archive page ---------- */
+.arch-head { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 2px; }
+.arch-head:first-child { margin-top: 0; }
+.arch-head h3 { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; display: flex; gap: 8px; }
+.arch-head h3 span { color: var(--muted); }
+.arch-kind.done { color: var(--accent); }

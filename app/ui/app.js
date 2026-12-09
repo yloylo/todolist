@@ -272,9 +272,18 @@
     return `<div class="notes">${notes.map(noteHtml).join('')}</div>`;
   }
   function renderArchive() {
+    const done = live().filter((t) => t.column === 'done').sort((a, b) => (b.order || 0) - (a.order || 0));
     const items = state.tasks.filter((t) => t.archived);
+    const doneRows = done.map((t) => `<div class="arch-row"><span class="arch-kind done">Done</span><span class="arch-title">${esc(t.title)}</span><button type="button" class="mini" data-undo="${esc(t.id)}">Not done</button><button type="button" class="mini" data-archive="${esc(t.id)}">Archive</button></div>`).join('');
     const rows = items.map((t) => `<div class="arch-row"><span class="arch-kind">${isNote(t) ? 'Note' : t.column === 'done' ? 'Done' : 'Task'}</span><span class="arch-title">${esc(t.title)}</span><button type="button" class="mini" data-restore="${esc(t.id)}">Restore</button></div>`).join('');
-    return `<div class="list"><p class="muted small-note">Archived items are hidden from the board and notes. They stay in your chat. Restore puts them back.</p>${rows || '<p class="hint">Nothing archived.</p>'}</div>`;
+    return `<div class="list">
+      <div class="arch-head"><h3>Finished <span>${done.length}</span></h3>${done.length ? '<button type="button" class="mini" data-archive-done>Archive all</button>' : ''}</div>
+      <p class="muted small-note">Done tasks still on the board. "Not done" puts one back in To Do.</p>
+      ${doneRows || '<p class="hint">Nothing finished yet.</p>'}
+      <div class="arch-head"><h3>Archived <span>${items.length}</span></h3></div>
+      <p class="muted small-note">Hidden from the board and notes. They stay in your chat. Restore puts them back.</p>
+      ${rows || '<p class="hint">Nothing archived.</p>'}
+    </div>`;
   }
   function renderBoard() {
     if (drag && drag.started) { drag.stale = true; return; } // do not pull the tile out from under the finger
@@ -292,7 +301,8 @@
     $('#toggle-notes').dataset.n = notes || '';
     const archived = state.tasks.filter((t) => t.archived).length;
     $('#open-archive').setAttribute('aria-pressed', String(view === 'archive'));
-    $('#archive-count').textContent = archived ? archived : '';
+    const finished = live().filter((t) => t.column === 'done').length;
+    $('#archive-count').textContent = archived + finished ? archived + finished : '';
     $('#view-btn').classList.toggle('dim', view === 'archive');
     fillImages(box);
     renderNotesPanel();
@@ -377,6 +387,18 @@
     clearTimeout(toast.t);
     toast.t = setTimeout(() => { el.hidden = true; }, 2300);
   }
+
+  // Name boxes in Edit desk / Edit rooms save when you leave them or press Enter.
+  $('#columns').addEventListener('change', (e) => { if (e.target.matches('.name-in')) V().rename(e.target); });
+  $('#columns').addEventListener('keydown', (e) => {
+    if (!e.target.matches('.name-in')) return;
+    if (e.key === 'Enter') e.target.blur();
+    if (e.key === 'Escape') { e.target.value = e.target.defaultValue; e.target.blur(); }
+  });
+  $('#columns').addEventListener('dblclick', (e) => {
+    const n = e.target.closest('[data-rename]');
+    if (n) V().startRename(n.dataset.rename);
+  });
 
   $('#columns').addEventListener('click', (e) => {
     if (e.target.closest('[data-fold]')) { state.prefs.showDone = !state.prefs.showDone; savePrefs(); renderBoard(); return; }
@@ -598,14 +620,61 @@
 
   // ---------- Board toggle ----------
   function applyBoardPref() {
+    if (typeof fitPanes === 'function') fitPanes();
     $('#app').classList.toggle('board-open', state.prefs.board);
     $('#toggle-board').setAttribute('aria-pressed', String(state.prefs.board));
   }
   $('#toggle-board').addEventListener('click', () => { state.prefs.board = !state.prefs.board; savePrefs(); applyBoardPref(); });
   $('#close-board').addEventListener('click', () => { state.prefs.board = false; savePrefs(); applyBoardPref(); });
 
+  // ---------- Panel sizes (drag the edge of the board or notes) ----------
+  const CHAT_MIN = 340;
+  function fitPanes() {
+    const app = $('#app');
+    if (window.innerWidth <= 860) { app.style.removeProperty('--board-w'); app.style.removeProperty('--notes-w'); return; }
+    const room = window.innerWidth - CHAT_MIN;
+    let notes = state.prefs.notes ? clampN(state.prefs.notesW || 360, 240, 640) : 0;
+    let board = state.prefs.board ? clampN(state.prefs.boardW || 800, 420, 1600) : 0;
+    if (board + notes > room) { // shrink the board first, then the notes
+      board = state.prefs.board ? Math.max(420, room - notes) : 0;
+      if (board + notes > room) notes = state.prefs.notes ? Math.max(240, room - board) : 0;
+    }
+    if (board) app.style.setProperty('--board-w', board + 'px');
+    if (notes) app.style.setProperty('--notes-w', notes + 'px');
+  }
+  function clampN(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  let fitT = 0;
+  window.addEventListener('resize', () => { fitPanes(); clearTimeout(fitT); fitT = setTimeout(renderBoard, 200); });
+  $$('.splitter').forEach((bar) => {
+    const key = bar.dataset.split === 'board' ? 'boardW' : 'notesW';
+    const pane = bar.dataset.split === 'board' ? '#board' : '#notes-panel';
+    const save = () => { savePrefs(); renderBoard(); };
+    bar.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      const start = { x: e.clientX, w: $(pane).getBoundingClientRect().width };
+      $('#app').classList.add('resizing');
+      const move = (ev) => { state.prefs[key] = Math.round(start.w + (start.x - ev.clientX)); fitPanes(); };
+      const up = () => {
+        bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up);
+        state.prefs[key] = Math.round($(pane).getBoundingClientRect().width);
+        $('#app').classList.remove('resizing'); save();
+      };
+      bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+    });
+    bar.addEventListener('dblclick', () => { delete state.prefs[key]; fitPanes(); save(); }); // back to the normal size
+    bar.addEventListener('keydown', (e) => {
+      const step = e.key === 'ArrowLeft' ? 24 : e.key === 'ArrowRight' ? -24 : 0;
+      if (!step) return;
+      e.preventDefault();
+      state.prefs[key] = Math.round($(pane).getBoundingClientRect().width + step); fitPanes(); clearTimeout(fitT); fitT = setTimeout(save, 250);
+    });
+  });
+
   // ---------- Notes panel (its own page on the right) ----------
   function applyNotesPref() {
+    fitPanes();
     $('#app').classList.toggle('notes-open', !!state.prefs.notes);
     $('#toggle-notes').setAttribute('aria-pressed', String(!!state.prefs.notes));
     renderNotesPanel();
@@ -808,8 +877,15 @@
     saveStyle();
   });
 
-  $('#logout').addEventListener('click', async () => {
-    if (!confirm('Log out of this device? Your tasks stay in your Matrix account.')) return;
+  // Click twice to log out (the app window has no confirm pop-up).
+  $('#logout').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    if (!b.dataset.armed) {
+      b.dataset.armed = '1'; b.dataset.was = b.textContent; b.textContent = 'Click again to log out';
+      setTimeout(() => { delete b.dataset.armed; b.textContent = b.dataset.was; }, 3500);
+      return;
+    }
+    delete b.dataset.armed; b.textContent = b.dataset.was;
     await api.logout();
     show('login');
   });

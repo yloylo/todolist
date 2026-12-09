@@ -6,7 +6,9 @@
 //! `todo-llm` (optional on-device model).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,44 @@ struct AppState {
     prefs: Mutex<Prefs>,
     #[cfg_attr(not(feature = "smart"), allow(dead_code))]
     smart_parser: OnceLock<Parser>,
+    /// Board moves wait here a moment so a burst of drags is one send.
+    outbox: Mutex<Outbox>,
+    local_seq: AtomicU64,
+}
+
+/// Ops that are applied on screen already and wait to go to Matrix.
+/// Each key (a task's spot, a task's column, a view layout) keeps only its
+/// latest op, so dragging a card 10 times sends it once.
+#[derive(Default)]
+struct Outbox {
+    ops: Vec<(String, TaskOp)>,
+    first: Option<Instant>,
+    generation: u64,
+}
+
+/// Send after this much quiet time...
+const OUTBOX_QUIET: Duration = Duration::from_millis(1500);
+/// ...but never hold changes longer than this.
+const OUTBOX_MAX_WAIT: Duration = Duration::from_secs(5);
+
+impl Outbox {
+    fn put(&mut self, key: String, op: TaskOp) {
+        if let Some(slot) = self.ops.iter_mut().find(|(k, _)| *k == key) {
+            // Two spot/progress updates for one task merge, newest wins per field.
+            if let (TaskOp::Update { patch: old, .. }, TaskOp::Update { id, patch: new }) = (&slot.1, &op) {
+                let mut patch = new.clone();
+                patch.place = patch.place.or_else(|| old.place.clone());
+                patch.progress = patch.progress.or(old.progress);
+                slot.1 = TaskOp::Update { id: id.clone(), patch };
+            } else {
+                slot.1 = op;
+            }
+        } else {
+            self.ops.push((key, op));
+        }
+        self.first.get_or_insert_with(Instant::now);
+        self.generation += 1;
+    }
 }
 
 impl AppState {
@@ -349,10 +389,87 @@ async fn send_ops(app: &AppHandle, state: &AppState, ops: Vec<TaskOp>) -> CmdRes
     Ok(())
 }
 
+/// Applies ops on this device right away, then sends them a moment later in
+/// one batch. Drags feel instant and do not flood the server.
+async fn queue_ops(app: &AppHandle, state: &AppState, ops: Vec<(String, TaskOp)>) -> CmdResult<()> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let me = state.inbox().await?.user_id();
+    let mut changes = Vec::new();
+    {
+        let mut tl = state.timeline.lock().unwrap();
+        for (_, op) in &ops {
+            let n = state.local_seq.fetch_add(1, Ordering::Relaxed);
+            changes.extend(tl.apply_local(&format!("local:{n}"), &me, op.clone()));
+        }
+    }
+    emit_changes(app, &state.timeline, changes);
+    let generation = {
+        let mut out = state.outbox.lock().unwrap();
+        for (key, op) in ops {
+            out.put(key, op);
+        }
+        out.generation
+    };
+    schedule_flush(app.clone(), generation, OUTBOX_QUIET);
+    Ok(())
+}
+
+fn schedule_flush(app: AppHandle, generation: u64, wait: Duration) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let state = app.state::<AppState>();
+        let due = {
+            let out = state.outbox.lock().unwrap();
+            out.generation == generation || out.first.is_some_and(|f| f.elapsed() >= OUTBOX_MAX_WAIT)
+        };
+        if due {
+            flush_outbox(&app, &state).await;
+        }
+    });
+}
+
+async fn flush_outbox(app: &AppHandle, state: &AppState) {
+    let ops = {
+        let mut out = state.outbox.lock().unwrap();
+        out.first = None;
+        std::mem::take(&mut out.ops)
+    };
+    if ops.is_empty() {
+        return;
+    }
+    let Ok(inbox) = state.inbox().await else { return };
+    let to_send: Vec<TaskOp> = ops.iter().map(|(_, op)| op.clone()).collect();
+    match inbox.send_ops(to_send).await {
+        Ok(ids) => {
+            let mut tl = state.timeline.lock().unwrap();
+            for id in ids {
+                tl.mark_seen(id.as_str());
+            }
+        }
+        Err(e) => {
+            // Keep them (newer changes for the same key win) and try again.
+            tracing::warn!("sending board changes failed, will retry: {e}");
+            let generation = {
+                let mut out = state.outbox.lock().unwrap();
+                let newer = std::mem::take(&mut out.ops);
+                out.ops = ops;
+                for (k, op) in newer {
+                    out.put(k, op);
+                }
+                out.first.get_or_insert_with(Instant::now);
+                out.generation
+            };
+            schedule_flush(app.clone(), generation, OUTBOX_MAX_WAIT);
+        }
+    }
+}
+
 #[tauri::command]
 async fn move_task(app: AppHandle, state: State<'_, AppState>, id: String, column: Column, order: Option<f64>) -> CmdResult<()> {
     let order = order.filter(|o| o.is_finite());
-    send_op(&app, &state, TaskOp::Move { id, column, order, source_event: None }).await
+    queue_ops(&app, &state, vec![(format!("move:{id}"), TaskOp::Move { id, column, order, source_event: None })]).await
 }
 
 #[tauri::command]
@@ -396,18 +513,18 @@ async fn place_task(
     let mut ops = Vec::new();
     let place = view.zip(at).map(|(view, at)| Place { view, at });
     if place.is_some() || progress.is_some() {
-        ops.push(TaskOp::Update { id: id.clone(), patch: TaskPatch { place, progress, ..Default::default() } });
+        ops.push((format!("spot:{id}"), TaskOp::Update { id: id.clone(), patch: TaskPatch { place, progress, ..Default::default() } }));
     }
     if let Some(column) = column.filter(|c| *c != current) {
-        ops.push(TaskOp::Move { id, column, order: order.filter(|o| o.is_finite()), source_event: None });
+        ops.push((format!("move:{id}"), TaskOp::Move { id, column, order: order.filter(|o| o.is_finite()), source_event: None }));
     }
-    send_ops(&app, &state, ops).await
+    queue_ops(&app, &state, ops).await
 }
 
 /// Saves the shared layout of a view, like the House rooms.
 #[tauri::command]
 async fn set_layout(app: AppHandle, state: State<'_, AppState>, view: String, layout: serde_json::Value) -> CmdResult<()> {
-    send_op(&app, &state, TaskOp::Layout { view, layout }).await
+    queue_ops(&app, &state, vec![(format!("layout:{view}"), TaskOp::Layout { view, layout })]).await
 }
 
 /// Downloads (and decrypts) an image and returns it as a data URL.
@@ -472,6 +589,8 @@ pub fn run() {
                 timeline: Arc::new(Mutex::new(Timeline::new())),
                 prefs: Mutex::new(prefs),
                 smart_parser: OnceLock::new(),
+                outbox: Mutex::new(Outbox::default()),
+                local_seq: AtomicU64::new(0),
             });
             // Log in again from the saved session, without blocking the window.
             let handle = app.handle().clone();
@@ -499,6 +618,44 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind, place_task, set_layout])
-        .run(tauri::generate_context!())
-        .expect("error while running To-Do Chat");
+        .build(tauri::generate_context!())
+        .expect("error while building To-Do Chat")
+        .run(|app, event| {
+            // Send any waiting board moves before the app quits.
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                let app = app.clone();
+                tauri::async_runtime::block_on(async move {
+                    let state = app.state::<AppState>();
+                    let _ = tokio::time::timeout(Duration::from_secs(4), flush_outbox(&app, &state)).await;
+                });
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbox_keeps_latest_per_key_and_merges_spots() {
+        let mut out = Outbox::default();
+        let spot = |at: Option<[f32; 2]>, progress: Option<u8>| TaskOp::Update {
+            id: "a".into(),
+            patch: TaskPatch { place: at.map(|at| Place { view: "desk".into(), at }), progress, ..Default::default() },
+        };
+        out.put("spot:a".into(), spot(Some([0.1, 0.1]), Some(40)));
+        out.put("spot:a".into(), spot(Some([0.5, 0.2]), None));
+        out.put("move:a".into(), TaskOp::Move { id: "a".into(), column: Column::Doing, order: None, source_event: None });
+        out.put("move:a".into(), TaskOp::Move { id: "a".into(), column: Column::Done, order: None, source_event: None });
+        assert_eq!(out.ops.len(), 2);
+        match &out.ops[0].1 {
+            TaskOp::Update { patch, .. } => {
+                assert_eq!(patch.place.as_ref().unwrap().at, [0.5, 0.2]);
+                assert_eq!(patch.progress, Some(40));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(&out.ops[1].1, TaskOp::Move { column: Column::Done, .. }));
+        assert_eq!(out.generation, 4);
+    }
 }

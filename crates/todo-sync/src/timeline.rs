@@ -100,6 +100,12 @@ impl Timeline {
         }))
     }
 
+    /// Marks a sent event as already applied, so its sync echo is skipped.
+    /// Used after an op was applied locally under a temporary id.
+    pub fn mark_seen(&mut self, event_id: &str) {
+        self.seen.insert(event_id.to_string());
+    }
+
     /// Notes queries that matched no task, on the message that asked.
     pub fn note_not_found(&mut self, message_id: &str, queries: Vec<String>) -> Option<Change> {
         if queries.is_empty() {
