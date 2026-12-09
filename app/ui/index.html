@@ -32,6 +32,9 @@
           <span class="sync"><span class="dot"></span><span id="sync-label">Connecting…</span></span>
         </div>
         <div class="bar-actions">
+          <button type="button" id="open-search" class="icon-btn" aria-label="Search chat" aria-expanded="false" aria-controls="search" title="Search (Ctrl/Cmd+F)">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          </button>
           <button type="button" id="open-settings" class="icon-btn" aria-label="Settings">
             <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
           </button>
@@ -41,6 +44,16 @@
           </button>
         </div>
       </header>
+
+      <div id="search" class="searchbar" role="search" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <label for="q" class="sr-only">Search chat</label>
+        <input id="q" type="search" placeholder="Search messages and tasks" autocomplete="off" enterkeyhint="search">
+        <span id="q-count" class="q-count" aria-live="polite"></span>
+        <button type="button" id="q-prev" class="icon-btn ghost" aria-label="Older match"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+        <button type="button" id="q-next" class="icon-btn ghost" aria-label="Newer match"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+        <button type="button" id="q-close" class="icon-btn ghost" aria-label="Close search"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
 
       <div id="messages" class="messages" aria-live="polite"></div>
 
@@ -67,6 +80,14 @@
       <div class="board-inner">
         <header class="bar">
           <h2>Board</h2>
+          <div class="seg" id="views" role="group" aria-label="Board view">
+            <button type="button" data-view="kanban" aria-pressed="true">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>Kanban
+            </button>
+            <button type="button" data-view="list" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="6" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="5" cy="18" r="1.5"/><path d="M10 6h10M10 12h10M10 18h10"/></svg>List
+            </button>
+          </div>
           <span id="task-count" class="muted"></span>
           <button type="button" id="close-board" class="icon-btn close-board" aria-label="Close board">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -119,6 +140,27 @@
           <div><h2>Smart parsing (on-device model)</h2><p class="muted" id="model-status">Off. Lite rules read dates, times and "urgent" with no model.</p></div>
           <button type="button" role="switch" id="smart" class="switch" aria-checked="false" aria-label="Smart parsing"><span></span></button>
         </div>
+        <div class="card style-card">
+          <div class="row-head"><h2>How tasks are written</h2><span id="st-saved" class="saved" aria-live="polite"></span></div>
+          <p class="muted">These rules change the task titles. Your chat message stays as you typed it.</p>
+          <div class="opt">
+            <div><b>Clear, short titles</b><span class="muted">"i need to call the dentist pls" becomes "Call the dentist".</span></div>
+            <button type="button" role="switch" id="st-tidy" class="switch" aria-checked="true" aria-label="Clear, short titles"><span></span></button>
+          </div>
+          <div class="opt">
+            <div><b>Add emojis</b><span class="muted">Puts a fitting emoji in front, like 🦷 or 🛒.</span></div>
+            <button type="button" role="switch" id="st-emojis" class="switch" aria-checked="false" aria-label="Add emojis"><span></span></button>
+          </div>
+          <label class="custom" for="st-custom"><b>Your own rules</b><span class="muted" id="st-custom-note"></span></label>
+          <textarea id="st-custom" rows="3" maxlength="500" placeholder="For example: Use simple words. Write in German."></textarea>
+          <div class="presets" id="st-presets" aria-label="Add a rule">
+            <button type="button" data-rule="Use simple, easy words.">+ Easy to understand</button>
+            <button type="button" data-rule="Split big tasks into small steps.">+ Small steps</button>
+            <button type="button" data-rule="Keep names and brands as typed.">+ Keep names</button>
+            <button type="button" data-rule="Start with a clear action verb.">+ Action first</button>
+          </div>
+          <div class="preview"><span class="muted">Preview</span><div class="tile-sample" style="--c:#FFE27A"><b id="st-preview-title">Call the dentist</b><span>Medium · Tomorrow</span></div></div>
+        </div>
         <div class="card">
           <h2>Battery and memory</h2>
           <p class="muted">The model loads only when you send a message and frees its memory 30 seconds later. It never runs in the background.</p>
@@ -149,6 +191,10 @@
           <p><b>Say it is done.</b> "done with eggs" moves it to Done.</p>
           <p><b>Send a photo.</b> The photo goes onto the task card.</p>
           <p><b>Open the board.</b> Click Board at the top right. Click again to hide it.</p>
+          <p><b>Move a task.</b> Drag the card to another column. On a phone, hold the card, then drag.</p>
+          <p><b>Change a color.</b> Right-click a card. On a phone, hold the card and let go.</p>
+          <p><b>Kanban or list.</b> Switch the view at the top of the board.</p>
+          <p><b>Search.</b> Press Ctrl+F (Cmd+F on Mac) or the magnifier.</p>
         </div>
       </div>
     </div>

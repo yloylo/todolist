@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
-use todo_core::{plan, Column, ImageRef, LiteParser, MessageParser, Origin, PlanContext, PlanNote, Task, TaskOp, TaskPatch};
+use todo_core::{plan, Column, ImageRef, LiteParser, MessageParser, Origin, ParseOutput, PlanContext, PlanNote, Style, Task, TaskOp, TaskPatch};
 use todo_sync::{Change, ChatMessage, Inbox, InboxEvent, MessageEvent, Timeline};
 
 type Parser = Arc<dyn MessageParser + Send + Sync>;
@@ -22,8 +22,11 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct Prefs {
     smart: bool,
+    /// How task titles look: emojis, tidy titles, custom rules.
+    style: Style,
 }
 
 struct AppState {
@@ -69,6 +72,19 @@ impl AppState {
         Arc::new(LiteParser)
     }
 
+    fn save_prefs(&self, prefs: &Prefs) -> CmdResult<()> {
+        std::fs::create_dir_all(&self.data_dir).map_err(err)?;
+        std::fs::write(self.prefs_file(), serde_json::to_vec(prefs).map_err(err)?).map_err(err)
+    }
+
+    /// Parses on a worker thread with the user's title style.
+    async fn parse(&self, text: String) -> CmdResult<ParseOutput> {
+        let parser = self.parser();
+        let style = self.prefs.lock().unwrap().style.clone();
+        let now = chrono::Local::now().naive_local();
+        tauri::async_runtime::spawn_blocking(move || parser.parse_styled(&text, now, &style)).await.map_err(err)
+    }
+
     fn status(&self, inbox: Option<&Inbox>) -> Status {
         let prefs = self.prefs.lock().unwrap().clone();
         Status {
@@ -76,6 +92,7 @@ impl AppState {
             user: inbox.map(|i| i.user_id()),
             device: inbox.and_then(|i| i.client().device_id().map(|d| format!("{} ({d})", device_name()))),
             smart: Smart { enabled: prefs.smart, available: cfg!(feature = "smart") && self.model_file().exists(), built_in: cfg!(feature = "smart") },
+            style: prefs.style,
         }
     }
 }
@@ -93,6 +110,14 @@ struct Status {
     user: Option<String>,
     device: Option<String>,
     smart: Smart,
+    style: Style,
+}
+
+/// Tells the UI which real event id a message it showed early now has.
+#[derive(Clone, Serialize)]
+struct ChatAck {
+    local_id: String,
+    id: String,
 }
 
 #[derive(Serialize)]
@@ -223,11 +248,8 @@ async fn load(state: State<'_, AppState>) -> CmdResult<LoadResult> {
     Ok(LoadResult { messages: tl.messages().to_vec(), tasks: tl.board.all().into_iter().cloned().collect() })
 }
 
-/// Parses a message this device just sent and posts the board changes.
-async fn process(app: &AppHandle, state: &AppState, inbox: &Inbox, event_id: String, text: String, image: Option<ImageRef>) -> CmdResult<()> {
-    let parser = state.parser();
-    let now = chrono::Local::now().naive_local();
-    let out = tauri::async_runtime::spawn_blocking(move || parser.parse(&text, now)).await.map_err(err)?;
+/// Posts the board changes for a message this device just sent and parsed.
+async fn apply_parsed(app: &AppHandle, state: &AppState, inbox: &Inbox, event_id: String, out: ParseOutput, image: Option<ImageRef>) -> CmdResult<()> {
     let p = {
         let tl = state.timeline.lock().unwrap();
         plan(&tl.board, &out, &PlanContext { origin: Origin::Chat, source_event: Some(event_id.clone()), image })
@@ -247,29 +269,34 @@ async fn process(app: &AppHandle, state: &AppState, inbox: &Inbox, event_id: Str
     Ok(())
 }
 
+/// Adds our own message to the timeline and tells the UI its real id.
+fn record_sent(app: &AppHandle, state: &AppState, inbox: &Inbox, local_id: Option<String>, event_id: &str, body: String, image: Option<ImageRef>) {
+    if let Some(local_id) = local_id {
+        let _ = app.emit("chat-ack", ChatAck { local_id, id: event_id.to_string() });
+    }
+    let ev = InboxEvent::Message(MessageEvent { event_id: event_id.to_string(), sender: inbox.user_id(), own: true, body, image, ts: now_ms() });
+    let changes = state.timeline.lock().unwrap().apply(&ev);
+    emit_changes(app, &state.timeline, changes);
+}
+
+/// Sends a message. The UI already shows it (under `local_id`); sending and
+/// parsing run at the same time, and the command ends when the board is updated.
 #[tauri::command]
-async fn send_text(app: AppHandle, state: State<'_, AppState>, text: String) -> CmdResult<()> {
+async fn send_text(app: AppHandle, state: State<'_, AppState>, text: String, local_id: Option<String>) -> CmdResult<String> {
     let text = text.trim().to_string();
     if text.is_empty() {
-        return Ok(());
+        return Ok(String::new());
     }
     let inbox = state.inbox().await?;
-    let event_id = inbox.send_text(&text).await.map_err(err)?.to_string();
-    let ev = InboxEvent::Message(MessageEvent {
-        event_id: event_id.clone(),
-        sender: inbox.user_id(),
-        own: true,
-        body: text.clone(),
-        image: None,
-        ts: now_ms(),
-    });
-    let changes = state.timeline.lock().unwrap().apply(&ev);
-    emit_changes(&app, &state.timeline, changes);
-    process(&app, &state, &inbox, event_id, text, None).await
+    let (sent, parsed) = tokio::join!(inbox.send_text(&text), state.parse(text.clone()));
+    let event_id = sent.map_err(err)?.to_string();
+    record_sent(&app, &state, &inbox, local_id, &event_id, text, None);
+    apply_parsed(&app, &state, &inbox, event_id.clone(), parsed?, None).await?;
+    Ok(event_id)
 }
 
 #[tauri::command]
-async fn send_image(app: AppHandle, state: State<'_, AppState>, name: String, mime: String, bytes_b64: String, caption: Option<String>) -> CmdResult<()> {
+async fn send_image(app: AppHandle, state: State<'_, AppState>, name: String, mime: String, bytes_b64: String, caption: Option<String>, local_id: Option<String>) -> CmdResult<String> {
     if !mime.starts_with("image/") {
         return Err("Only images can be attached".into());
     }
@@ -279,22 +306,20 @@ async fn send_image(app: AppHandle, state: State<'_, AppState>, name: String, mi
     }
     let inbox = state.inbox().await?;
     let caption = caption.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
-    let (event_id, image) = inbox.send_image(&name, &mime, data, caption.as_deref()).await.map_err(err)?;
+    let parse = async {
+        match &caption {
+            Some(text) => state.parse(text.clone()).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (sent, parsed) = tokio::join!(inbox.send_image(&name, &mime, data, caption.as_deref()), parse);
+    let (event_id, image) = sent.map_err(err)?;
     let event_id = event_id.to_string();
-    let ev = InboxEvent::Message(MessageEvent {
-        event_id: event_id.clone(),
-        sender: inbox.user_id(),
-        own: true,
-        body: caption.clone().unwrap_or_default(),
-        image: image.clone(),
-        ts: now_ms(),
-    });
-    let changes = state.timeline.lock().unwrap().apply(&ev);
-    emit_changes(&app, &state.timeline, changes);
-    match caption {
-        Some(text) => process(&app, &state, &inbox, event_id, text, image).await,
-        None => Ok(()),
+    record_sent(&app, &state, &inbox, local_id, &event_id, caption.clone().unwrap_or_default(), image.clone());
+    if let Some(out) = parsed? {
+        apply_parsed(&app, &state, &inbox, event_id.clone(), out, image).await?;
     }
+    Ok(event_id)
 }
 
 async fn send_op(app: &AppHandle, state: &AppState, op: TaskOp) -> CmdResult<()> {
@@ -306,8 +331,9 @@ async fn send_op(app: &AppHandle, state: &AppState, op: TaskOp) -> CmdResult<()>
 }
 
 #[tauri::command]
-async fn move_task(app: AppHandle, state: State<'_, AppState>, id: String, column: Column) -> CmdResult<()> {
-    send_op(&app, &state, TaskOp::Move { id, column, order: None, source_event: None }).await
+async fn move_task(app: AppHandle, state: State<'_, AppState>, id: String, column: Column, order: Option<f64>) -> CmdResult<()> {
+    let order = order.filter(|o| o.is_finite());
+    send_op(&app, &state, TaskOp::Move { id, column, order, source_event: None }).await
 }
 
 #[tauri::command]
@@ -347,8 +373,19 @@ async fn set_smart(state: State<'_, AppState>, enabled: bool) -> CmdResult<Statu
     {
         let mut prefs = state.prefs.lock().unwrap();
         prefs.smart = enabled;
-        std::fs::create_dir_all(&state.data_dir).map_err(err)?;
-        std::fs::write(state.prefs_file(), serde_json::to_vec(&*prefs).map_err(err)?).map_err(err)?;
+        state.save_prefs(&prefs)?;
+    }
+    let inbox = state.inbox.read().await.clone();
+    Ok(state.status(inbox.as_ref()))
+}
+
+/// Saves the title style (emojis, tidy titles, custom rules).
+#[tauri::command]
+async fn set_style(state: State<'_, AppState>, style: Style) -> CmdResult<Status> {
+    {
+        let mut prefs = state.prefs.lock().unwrap();
+        prefs.style = Style { custom: style.custom.chars().take(500).collect(), ..style };
+        state.save_prefs(&prefs)?;
     }
     let inbox = state.inbox.read().await.clone();
     Ok(state.status(inbox.as_ref()))
@@ -396,7 +433,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart])
+        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style])
         .run(tauri::generate_context!())
         .expect("error while running To-Do Chat");
 }

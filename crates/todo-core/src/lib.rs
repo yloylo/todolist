@@ -10,5 +10,5 @@ pub mod task;
 
 pub use board::{Applied, Board};
 pub use event::{TaskEventContent, TaskOp, TaskPatch, INBOX_STATE_TYPE, TASK_EVENT_TYPE};
-pub use parse::{plan, Intent, LiteParser, MessageParser, ParseOutput, Plan, PlanContext, PlanNote, TaskDraft};
+pub use parse::{apply_style, plan, Style, Intent, LiteParser, MessageParser, ParseOutput, Plan, PlanContext, PlanNote, TaskDraft};
 pub use task::{Column, Due, ImageRef, Origin, Priority, Task, TaskId};

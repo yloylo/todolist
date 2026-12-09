@@ -11,10 +11,10 @@ pub mod llama;
 mod prompt;
 
 pub use lazy::{Engine, EngineLoader, LazyModel};
-pub use prompt::{build_prompt, parse_model_json};
+pub use prompt::{build_prompt, build_prompt_styled, parse_model_json};
 
 use chrono::NaiveDateTime;
-use todo_core::{LiteParser, MessageParser, ParseOutput};
+use todo_core::{apply_style, LiteParser, MessageParser, ParseOutput, Style};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LlmError {
@@ -44,20 +44,32 @@ impl<L: EngineLoader> LlmParser<L> {
 
     /// Like [`MessageParser::parse`], but tells you if the model was used.
     pub fn parse_detailed(&self, text: &str, now: NaiveDateTime) -> (ParseOutput, bool) {
-        let prompt = build_prompt(text, now);
+        self.parse_detailed_styled(text, now, &Style::default())
+    }
+
+    /// Parses with the user's title style in the prompt. The rule-based style
+    /// runs after it too, so emojis and tidy titles also work on the fallback.
+    pub fn parse_detailed_styled(&self, text: &str, now: NaiveDateTime, style: &Style) -> (ParseOutput, bool) {
+        let prompt = build_prompt_styled(text, now, style);
         let raw = self.model.with_engine(|e| e.complete(&prompt, self.max_tokens));
-        match raw.and_then(|r| parse_model_json(&r, now)) {
+        let (mut out, used) = match raw.and_then(|r| parse_model_json(&r, now)) {
             Ok(out) => (out, true),
             Err(e) => {
                 tracing::warn!("AI parse failed, using lite rules: {e}");
                 (self.lite.parse(text, now), false)
             }
-        }
+        };
+        apply_style(&mut out, style);
+        (out, used)
     }
 }
 
 impl<L: EngineLoader> MessageParser for LlmParser<L> {
     fn parse(&self, text: &str, now: NaiveDateTime) -> ParseOutput {
         self.parse_detailed(text, now).0
+    }
+
+    fn parse_styled(&self, text: &str, now: NaiveDateTime, style: &Style) -> ParseOutput {
+        self.parse_detailed_styled(text, now, style).0
     }
 }

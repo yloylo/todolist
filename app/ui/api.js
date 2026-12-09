@@ -11,12 +11,13 @@
       login: (homeserver, user, password) => invoke('login', { homeserver, user, password }),
       logout: () => invoke('logout'),
       load: () => invoke('load'),
-      sendText: (text) => invoke('send_text', { text }),
-      sendImage: (name, mime, bytesB64, caption) => invoke('send_image', { name, mime, bytesB64, caption }),
-      moveTask: (id, column) => invoke('move_task', { id, column }),
+      sendText: (text, localId) => invoke('send_text', { text, localId }),
+      sendImage: (name, mime, bytesB64, caption, localId) => invoke('send_image', { name, mime, bytesB64, caption, localId }),
+      moveTask: (id, column, order) => invoke('move_task', { id, column, order }),
       setColor: (id, color) => invoke('set_color', { id, color }),
       image: (mxc) => invoke('image', { mxc }),
       setSmart: (enabled) => invoke('set_smart', { enabled }),
+      setStyle: (style) => invoke('set_style', { style }),
       on: (name, fn) => listen(name, (e) => fn(e.payload)),
     };
     return;
@@ -45,6 +46,17 @@
     { id: '$3', body: 'done with the tax form', own: true, ts: Date.now() - 1e6,
       reply: { added: [], moved: [{ title: 'Tax form', column: 'done' }], not_found: [] } },
   ];
+  let style = { tidy: true, emojis: false, custom: '' };
+  const EMOJI = [[/dentist|teeth/, '🦷'], [/milk|eggs|bread|grocer|coffee/, '🛒'], [/call|phone/, '📞'], [/email|mail/, '📧'], [/write|brief|report/, '📝'],
+    [/pay|bill|tax|rent/, '💸'], [/fix|repair|bike|car/, '🔧'], [/clean|laundry|dishes/, '🧹'], [/gym|run|yoga/, '🏃'], [/buy|order|shop/, '🛍️']];
+  function styled(title) {
+    if (style.tidy) {
+      title = title.replace(/^(i need to|i have to|need to|remember to|don'?t forget to|gotta|please|pls)\s+/i, '').replace(/\s+(please|pls)$/i, '').replace(/[.!?,]+$/, '');
+      title = title.charAt(0).toUpperCase() + title.slice(1);
+    }
+    if (style.emojis) title = ((EMOJI.find(([re]) => re.test(title.toLowerCase())) || [0, '📌'])[1]) + ' ' + title;
+    return title;
+  }
   const VERBS = ['buy', 'get', 'call', 'email', 'fix', 'clean', 'book', 'pay', 'send', 'write', 'pick'];
   function demoParse(text) {
     const t = text.trim();
@@ -60,7 +72,7 @@
     return {
       add: parts.map((p, i) => {
         let title = i > 0 && VERBS.includes(verb) && !VERBS.includes(p.split(' ')[0].toLowerCase()) ? verb + ' ' + p : p;
-        title = title.charAt(0).toUpperCase() + title.slice(1);
+        title = styled(title.charAt(0).toUpperCase() + title.slice(1));
         return { title, priority: high ? 'high' : due ? 'medium' : 'low', due };
       }),
     };
@@ -70,15 +82,19 @@
 
   window.api = {
     demo: true,
-    status: async () => ({ logged_in: true, user: '@demo:example.org', device: 'Demo (browser)', smart: { enabled: false, available: false } }),
+    status: async () => ({ logged_in: true, user: '@demo:example.org', device: 'Demo (browser)', smart: { enabled: false, available: false }, style: { ...style } }),
     login: async () => window.api.status(),
     logout: async () => {},
     load: async () => ({ messages: messages.slice(), tasks: tasks.map((t) => ({ ...t })) }),
-    sendText: async (text) => {
+    // Like the app: the UI shows the message first; the send is acked, then
+    // the parse finishes a bit later.
+    sendText: async (text, localId) => {
       const m = { id: id(), body: text, own: true, ts: Date.now(), reply: null };
+      await new Promise((r) => setTimeout(r, 120));
       messages.push(m);
+      if (localId) emit('chat-ack', { local_id: localId, id: m.id });
       emit('chat', { ...m });
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 900));
       const p = demoParse(text);
       const reply = { added: [], moved: [], not_found: [] };
       (p.add || []).forEach((d) => {
@@ -95,11 +111,14 @@
       emit('chat', { ...m });
       board();
     },
-    sendImage: async (name, mime, b64, caption) => {
+    sendImage: async (name, mime, b64, caption, localId) => {
       const url = 'data:' + mime + ';base64,' + b64;
       const m = { id: id(), body: caption || '', own: true, ts: Date.now(), image: { mxc: url }, reply: null };
+      await new Promise((r) => setTimeout(r, 300));
       messages.push(m);
+      if (localId) emit('chat-ack', { local_id: localId, id: m.id });
       emit('chat', { ...m });
+      if (caption) await new Promise((r) => setTimeout(r, 700));
       if (caption) {
         const p = demoParse(caption);
         m.reply = { added: [], moved: [], not_found: [] };
@@ -111,18 +130,19 @@
         board();
       }
     },
-    moveTask: async (tid, column) => {
+    moveTask: async (tid, column, order) => {
       const t = tasks.find((x) => x.id === tid);
       if (!t) return;
       const was = t.column;
       t.column = column;
-      t.order = nextOrder(column);
+      t.order = order != null ? order : nextOrder(column);
       board();
       if (column === 'done' && was !== 'done') emit('completed', { id: t.id, title: t.title });
     },
     setColor: async (tid, color) => { const t = tasks.find((x) => x.id === tid); if (t) { t.color = color || undefined; board(); } },
     image: async (mxc) => mxc,
     setSmart: async () => window.api.status(),
+    setStyle: async (s) => { style = { ...style, ...s }; return window.api.status(); },
     on: (name, fn) => { (handlers[name] = handlers[name] || []).push(fn); setTimeout(() => name === 'sync' && fn({ online: true }), 300); },
   };
 })();

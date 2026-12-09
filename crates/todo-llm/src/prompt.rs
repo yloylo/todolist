@@ -2,19 +2,40 @@
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::Deserialize;
-use todo_core::{Due, Intent, ParseOutput, Priority, TaskDraft};
+use todo_core::{Due, Intent, ParseOutput, Priority, Style, TaskDraft};
 
 use crate::LlmError;
 
 /// Builds a short few-shot prompt. Small models follow examples better than rules.
 pub fn build_prompt(message: &str, now: NaiveDateTime) -> String {
+    build_prompt_styled(message, now, &Style::default())
+}
+
+/// The style rules as prompt lines. Empty when there is nothing extra.
+fn style_rules(style: &Style) -> String {
+    let mut rules = String::new();
+    if style.tidy {
+        rules.push_str("Write each title short and clear: start with a verb, fix spelling, at most 6 words.\n");
+    }
+    if style.emojis {
+        rules.push_str("Start each title with one fitting emoji.\n");
+    }
+    if let Some(custom) = style.custom_line() {
+        rules.push_str(&format!("The user's own rules for titles: {custom}\n"));
+    }
+    rules
+}
+
+/// [`build_prompt`] with the user's title style.
+pub fn build_prompt_styled(message: &str, now: NaiveDateTime, style: &Style) -> String {
+    let rules = style_rules(style);
     let today = now.format("%Y-%m-%d (%A)");
     let msg = message.replace('\n', " / ");
     format!(
         r#"You turn chat messages into to-do JSON. Today is {today}.
 Output only JSON: {{"tasks":[{{"title":str,"priority":"low"|"medium"|"high","due_date":"YYYY-MM-DD"|null,"due_time":"HH:MM"|null,"tags":[str]}}],"done":[str],"started":[str]}}
 "done" lists tasks the user finished. "started" lists tasks the user began. Small talk gives empty lists.
-
+{rules}
 Message: buy oat milk and eggs tomorrow
 JSON: {{"tasks":[{{"title":"Buy oat milk","priority":"medium","due_date":"{tomorrow}","due_time":null,"tags":["errands"]}},{{"title":"Buy eggs","priority":"medium","due_date":"{tomorrow}","due_time":null,"tags":["errands"]}}],"done":[],"started":[]}}
 
@@ -119,6 +140,15 @@ mod tests {
         assert!(p.contains("2026-12-09 (Wednesday)"));
         assert!(p.contains("2026-12-10"));
         assert!(p.trim_end().ends_with("Message: call mom\nJSON:"));
+    }
+
+    #[test]
+    fn prompt_has_style_rules() {
+        let style = Style { emojis: true, tidy: true, custom: "use\nGerman".into() };
+        let p = build_prompt_styled("call mom", now(), &style);
+        assert!(p.contains("one fitting emoji"));
+        assert!(p.contains("own rules for titles: use German\n"));
+        assert!(!build_prompt("x", now()).contains("emoji"));
     }
 
     #[test]

@@ -8,6 +8,10 @@ Text a task like you text a friend. It lands on a kanban board, synced between y
 - 🔄 **Synced and private.** One Matrix account, one end-to-end encrypted room.
 - 🔋 **Light.** The AI model is optional, loads only while it reads a message, and frees its memory 30 seconds later.
 - 🤖 **Agents.** An MCP server lets AI agents add and move tasks.
+- ⚡ **Instant send.** Your message shows at once. "Reading…" shows until the tasks are added.
+- ✍️ **Your title style.** Clear, short titles, optional emojis (🦷 Call dentist) and your own rules for the AI.
+- 🗂️ **Kanban or List.** Drag cards between columns or rows, on desktop and on phones.
+- 🔍 **Search.** Ctrl/Cmd+F finds old messages and tasks.
 
 ## How it works
 
@@ -93,6 +97,7 @@ The default Android build is the **Lite** build: no model inside, so the app sta
 
 ## The AI model (optional)
 
+- **Settings › AI and battery › How tasks are written:** clear titles, emojis and your own rules. The rules go into the model prompt. Clear titles and emojis also work in Lite, with simple rules.
 - Put a small GGUF model at `<app data folder>/models/model.gguf`, then turn on **Settings › AI and battery › Smart parsing**.
 - Good small choices: Qwen3 0.6B or Gemma 3 270M/1B, quantized to Q4. They are about 200 MB to 800 MB.
 - The model output is forced into JSON with a grammar. If the model fails, the Lite rules are used.
@@ -123,13 +128,18 @@ To try it without Matrix: `todochat-mcp serve --local board.json`.
 Works now:
 
 - Lite parser: lists, dates, times, priority, "done with…"
-- Board replay, custom tile colors, drag and drop, done animation
+- Board replay, custom tile colors, done animation
+- Pointer-based drag and drop (mouse and touch), reorder in a column, Kanban and List views
+- Instant send with a "Reading…" state; parsing and sending run at the same time
+- Title style (tidy titles, emojis, custom AI rules), chat search
+- macOS 26 style app icon (`app/src-tauri/icons/make_icon.py` draws it; `npx @tauri-apps/cli icon` makes every size)
 - Matrix login, encrypted Inbox room, text and photo messages, live sync with retry
 - MCP server (local file or Matrix)
 - On-device model support (llama.cpp) behind a feature flag
 
 Not done yet:
 
+- More views: Agenda, Focus, Matrix, Day, Garden (designs are on the design canvas)
 - In-app model download (today you copy the file by hand)
 - Push notifications on Android (today the app syncs while it is open)
 - Room key backup, so a brand-new device can read old encrypted history

@@ -6,8 +6,10 @@
 //! available; the optional AI model (crate `todo-llm`) returns the same types.
 
 mod lite;
+mod style;
 
 pub use lite::{categorize, LiteParser};
+pub use style::{apply_style, emoji_for, tidy_title, Style};
 
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -48,6 +50,14 @@ pub struct ParseOutput {
 /// Anything that can read a message: the lite rules or an AI model.
 pub trait MessageParser {
     fn parse(&self, text: &str, now: NaiveDateTime) -> ParseOutput;
+
+    /// Parses and then applies the title [`Style`]. AI parsers override this
+    /// to put the style (and the user's own rules) into the prompt.
+    fn parse_styled(&self, text: &str, now: NaiveDateTime, style: &Style) -> ParseOutput {
+        let mut out = self.parse(text, now);
+        apply_style(&mut out, style);
+        out
+    }
 }
 
 /// Context for [`plan`].

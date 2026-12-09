@@ -1,22 +1,28 @@
 (function () {
   const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const api = window.api;
   const PRIO = { high: '#FF9F8A', medium: '#FFE27A', low: '#9EEBC0' };
   const SWATCHES = [['Peach', '#FF9F8A'], ['Butter', '#FFE27A'], ['Mint', '#9EEBC0'], ['Lavender', '#C3B5FF'], ['Sky', '#9FD8FF'], ['Pink', '#FFA8D9']];
   const ACCENTS = [['Lime', '#C6FF3D'], ['White', '#F5F5F5'], ['Sky', '#9FD8FF'], ['Lavender', '#C3B5FF'], ['Peach', '#FF9F8A']];
   const COLS = [['todo', 'To Do'], ['doing', 'Doing'], ['done', 'Done']];
   const CHECK = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>';
+  const CHEVRON = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
 
   const state = {
     messages: [],
     tasks: [],
     images: new Map(), // mxc -> object/data URL
-    prefs: Object.assign({ accent: '#C6FF3D', celebrate: true, board: true }, JSON.parse(localStorage.getItem('prefs') || '{}')),
+    acks: new Map(), // local message id -> real event id
+    shown: new Set(), // replies already on screen (they animate only once)
+    status: {},
+    prefs: Object.assign({ accent: '#C6FF3D', celebrate: true, board: true, view: 'kanban', showDone: false }, JSON.parse(localStorage.getItem('prefs') || '{}')),
   };
   const savePrefs = () => localStorage.setItem('prefs', JSON.stringify(state.prefs));
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const isHex = (c) => /^#[0-9a-fA-F]{6}$/.test(c || '');
+  const taskById = (id) => state.tasks.find((t) => t.id === id);
 
   // ---------- Dates ----------
   function dueLabel(due) {
@@ -63,34 +69,67 @@
     if (c) { state.prefs.accent = c; savePrefs(); applyAccent(); }
   });
 
+  // ---------- Search ----------
+  const search = { q: '', hits: [], i: -1 };
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Escapes text and wraps search matches in <mark>.
+  function hl(text, q = search.q) {
+    text = String(text ?? '');
+    if (!q) return esc(text);
+    let out = '', last = 0;
+    text.replace(new RegExp(escRe(q), 'gi'), (m, off) => { out += esc(text.slice(last, off)) + `<mark>${esc(m)}</mark>`; last = off + m.length; return m; });
+    return out + esc(text.slice(last));
+  }
+  function matches(m, q) {
+    const lc = q.toLowerCase();
+    const r = m.reply || {};
+    return [m.body, ...(r.added || []).map((a) => a.title), ...(r.moved || []).map((x) => x.title)]
+      .some((s) => String(s || '').toLowerCase().includes(lc));
+  }
+
   // ---------- Chat ----------
-  function replyHtml(r) {
-    if (!r) return '';
+  function replyHtml(m) {
+    const r = m.reply;
     let out = '';
-    if (r.added && r.added.length) {
+    if (r && r.added && r.added.length) {
       const high = r.added.some((a) => a.priority === 'high');
       const head = `Added ${r.added.length} task${r.added.length > 1 ? 's' : ''} to To Do${high ? ' · High priority' : ''}`;
-      out += `<div class="reply"><span class="head">${head}</span>${r.added.map((a) => `<span class="item"><span>${esc(a.title)}</span><span>${esc(dueLabel(a.due))}</span></span>`).join('')}</div>`;
+      out += `<div class="reply"><span class="head">${head}</span>${r.added.map((a) => `<span class="item"><span>${hl(a.title)}</span><span>${esc(dueLabel(a.due))}</span></span>`).join('')}</div>`;
     }
-    (r.moved || []).forEach((m) => {
-      const col = COLS.find((c) => c[0] === m.column)?.[1] || m.column;
-      out += `<div class="reply small">Moved <b>${esc(m.title)}</b> to ${col}</div>`;
+    ((r && r.moved) || []).forEach((x) => {
+      const col = COLS.find((c) => c[0] === x.column)?.[1] || x.column;
+      out += `<div class="reply small">Moved <b>${hl(x.title)}</b> to ${col}</div>`;
     });
-    (r.not_found || []).forEach((q) => { out += `<div class="reply small">No open task matches "${esc(q)}"</div>`; });
+    ((r && r.not_found) || []).forEach((q) => { out += `<div class="reply small">No open task matches "${esc(q)}"</div>`; });
+    if (m.pending && !out) {
+      const smart = state.status.smart || {};
+      const who = smart.enabled && smart.available ? 'AI is reading' : 'Reading';
+      out += `<div class="reply small thinking" role="status"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>${who}…</div>`;
+    }
+    if (m.failed) {
+      out += `<div class="reply small failed" role="alert">Not sent. ${m.image ? '' : `<button type="button" data-retry="${esc(m.id)}">Try again</button>`}</div>`;
+    }
+    const key = m.id + '|' + out.length;
+    if (out && !state.shown.has(key)) {
+      state.shown.add(key);
+      out = out.replace(/class="reply/g, 'class="reply anim');
+    }
     return out;
   }
   function messageHtml(m) {
-    const cls = m.own ? '' : ' other';
+    const cls = (m.own ? '' : ' other') + (m.local && !m.failed ? ' sending' : '');
     let body;
     if (m.image) {
-      body = `<div class="bubble photo${cls}"><img alt="Photo" data-mxc="${esc(m.image.mxc)}">${m.body ? `<span>${esc(m.body)}</span>` : ''}</div>`;
+      body = `<div class="bubble photo${cls}"><img alt="Photo" data-mxc="${esc(m.image.mxc)}">${m.body ? `<span>${hl(m.body)}</span>` : ''}</div>`;
     } else {
-      body = `<p class="bubble${cls}">${esc(m.body)}</p>`;
+      body = `<p class="bubble${cls}">${hl(m.body)}</p>`;
     }
-    return `<div class="msg" data-id="${esc(m.id)}" style="display:contents">${body}${replyHtml(m.reply)}</div>`;
+    const hit = search.q && matches(m, search.q);
+    return `<div class="msg${hit ? ' hit' : ''}" data-id="${esc(m.id)}">${body}${replyHtml(m)}</div>`;
   }
-  function renderMessages() {
+  function renderMessages(toBottom) {
     const box = $('#messages');
+    box.classList.toggle('searching', !!search.q);
     if (!state.messages.length) {
       box.innerHTML = '<p class="empty">Text a task to start.<br>Try "buy eggs tomorrow".</p>';
       return;
@@ -108,46 +147,112 @@
       html += messageHtml(m);
     }
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const top = box.scrollTop;
     box.innerHTML = html;
     fillImages(box);
-    if (atBottom || box.dataset.first !== '1') { box.scrollTop = box.scrollHeight; box.dataset.first = '1'; }
+    if (search.q) {
+      search.hits = state.messages.filter((m) => matches(m, search.q)).map((m) => m.id);
+      box.scrollTop = top;
+      markCurrent();
+    } else if (toBottom || atBottom || box.dataset.first !== '1') {
+      box.scrollTop = box.scrollHeight;
+      box.dataset.first = '1';
+    }
   }
+  const findMsg = (id) => state.messages.find((x) => x.id === (state.acks.get(id) || id));
+
   function upsertMessage(m) {
-    const i = state.messages.findIndex((x) => x.id === m.id);
-    if (i >= 0) state.messages[i] = m; else state.messages.push(m);
-    renderMessages();
-    $('#messages').scrollTop = $('#messages').scrollHeight;
+    let i = state.messages.findIndex((x) => x.id === m.id);
+    // Our own message can come back from sync before its ack: match it by text.
+    if (i < 0 && m.own) {
+      i = state.messages.findIndex((x) => x.local && !state.acks.has(x.id) && x.body === m.body && !!x.image === !!m.image);
+      if (i >= 0) state.acks.set(state.messages[i].id, m.id);
+    }
+    if (i >= 0) {
+      const old = state.messages[i];
+      // Keep the local photo so it does not load again.
+      if (old.image && m.image && state.images.has(old.image.mxc)) state.images.set(m.image.mxc, state.images.get(old.image.mxc));
+      state.messages[i] = Object.assign({}, m, { pending: old.pending, local: old.local });
+    } else {
+      state.messages.push(m);
+    }
+    renderMessages(!search.q && m.own);
   }
 
   // ---------- Board ----------
   let justDone = null;
-  function tileHtml(t) {
+  const byCol = (col) => state.tasks.filter((t) => t.column === col).sort((a, b) => (a.order || 0) - (b.order || 0));
+  function tileParts(t) {
     const done = t.column === 'done';
     const c = isHex(t.color) ? t.color : PRIO[t.priority] || PRIO.low;
     const prio = { high: 'High', medium: 'Medium', low: 'Low' }[t.priority] || 'Low';
     const sub = [dueLabel(t.due), (t.tags || [])[0]].filter(Boolean).map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' · ');
     const agent = t.origin && t.origin.kind === 'agent';
-    return `<article class="tile${done ? ' done' : ''}${agent ? ' agent' : ''}${t.id === justDone ? ' justdone' : ''}" style="--c:${c}" draggable="true" data-id="${esc(t.id)}">
-      ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}">` : ''}
-      <div class="top"><span class="title">${esc(t.title)}</span>
-        ${done ? `<span class="done-mark" role="img" aria-label="Done">${CHECK}</span>` : `<button type="button" class="check" aria-label="Mark ${esc(t.title)} done" data-done="${esc(t.id)}"></button>`}
-      </div>
-      <div class="meta"><span class="chip">${prio}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</div>
+    const cls = `tile${done ? ' done' : ''}${agent ? ' agent' : ''}${t.id === justDone ? ' justdone' : ''}`;
+    const check = done
+      ? `<span class="done-mark" role="img" aria-label="Done">${CHECK}</span>`
+      : `<button type="button" class="check" aria-label="Mark ${esc(t.title)} done" data-done="${esc(t.id)}"></button>`;
+    return { c, prio, sub, cls, check };
+  }
+  function tileHtml(t) {
+    const p = tileParts(t);
+    return `<article class="${p.cls}" style="--c:${p.c}" data-id="${esc(t.id)}">
+      ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}" draggable="false">` : ''}
+      <div class="top"><span class="title">${esc(t.title)}</span>${p.check}</div>
+      <div class="meta"><span class="chip">${p.prio}</span>${p.sub ? `<span class="sub">${esc(p.sub)}</span>` : ''}</div>
     </article>`;
   }
-  function renderBoard() {
-    const byCol = (col) => state.tasks.filter((t) => t.column === col).sort((a, b) => (a.order || 0) - (b.order || 0));
-    $('#columns').innerHTML = COLS.map(([key, label]) => {
+  function rowHtml(t) {
+    const p = tileParts(t);
+    return `<article class="${p.cls} row" style="--c:${p.c}" data-id="${esc(t.id)}">
+      ${p.check}
+      <div class="row-main"><span class="title">${esc(t.title)}</span>${p.sub ? `<span class="sub">${esc(p.sub)}</span>` : ''}</div>
+      ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}" draggable="false">` : ''}
+      <span class="chip">${p.prio}</span>
+    </article>`;
+  }
+  function renderKanban() {
+    return COLS.map(([key, label]) => {
       const list = byCol(key);
       return `<div class="col" data-col="${key}"><h3>${label} · ${list.length}</h3>${list.map(tileHtml).join('')}</div>`;
     }).join('');
-    $('#task-count').textContent = `${state.tasks.length} task${state.tasks.length === 1 ? '' : 's'}`;
-    fillImages($('#columns'));
   }
+  function renderList() {
+    const secs = [['doing', 'Doing now', 'Drag a task here when you start it.'], ['todo', 'To Do', 'Nothing to do. Text a task to add one.'], ['done', 'Done', '']];
+    return '<div class="list">' + secs.map(([key, label, hint]) => {
+      const list = byCol(key);
+      const fold = key === 'done';
+      const closed = fold && !state.prefs.showDone;
+      const head = fold
+        ? `<button type="button" class="fold" data-fold aria-expanded="${!closed}">${label} · ${list.length}${CHEVRON}</button>`
+        : `${label} · ${list.length}`;
+      const rows = list.map(rowHtml).join('') || (hint ? `<p class="hint">${hint}</p>` : '');
+      return `<section class="list-sec${closed ? ' closed' : ''}" data-col="${key}"><h3>${head}</h3><div class="rows">${rows}</div></section>`;
+    }).join('') + '</div>';
+  }
+  function renderBoard() {
+    if (drag && drag.started) { drag.stale = true; return; } // do not pull the tile out from under the finger
+    const list = state.prefs.view === 'list';
+    const box = $('#columns');
+    box.classList.toggle('list-mode', list);
+    box.innerHTML = list ? renderList() : renderKanban();
+    justDone = null; // the pop plays once
+    const open = state.tasks.filter((t) => t.column !== 'done').length;
+    $('#task-count').textContent = `${open} open · ${state.tasks.length - open} done`;
+    fillImages(box);
+  }
+  function applyView() {
+    $$('#views button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.prefs.view)));
+    renderBoard();
+  }
+  $('#views').addEventListener('click', (e) => {
+    const v = e.target.closest('button')?.dataset.view;
+    if (v) { state.prefs.view = v; savePrefs(); applyView(); }
+  });
 
   function celebrate(title) {
     if (!state.prefs.celebrate) return;
-    const col = $('.col[data-col="done"]');
+    const col = $('#columns [data-col="done"]');
     if (col) {
       const burst = document.createElement('div');
       burst.className = 'burst';
@@ -163,51 +268,150 @@
       col.appendChild(burst);
       setTimeout(() => burst.remove(), 1300);
     }
-    const doneToday = Math.max(1, state.tasks.filter((t) => t.column === 'done').length);
-    const toast = $('#toast');
-    toast.hidden = true;
-    void toast.offsetWidth; // restart the animation
-    toast.textContent = `${title} done · ${doneToday} done. Keep going!`;
-    toast.hidden = false;
-    clearTimeout(celebrate.t);
-    celebrate.t = setTimeout(() => { toast.hidden = true; justDone = null; }, 2300);
+    const doneCount = Math.max(1, state.tasks.filter((t) => t.column === 'done').length);
+    toast(`${title} done · ${doneCount} done. Keep going!`);
     if (navigator.vibrate) navigator.vibrate(30);
+  }
+  function toast(text) {
+    const el = $('#toast');
+    el.hidden = true;
+    void el.offsetWidth; // restart the animation
+    el.textContent = text;
+    el.hidden = false;
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => { el.hidden = true; }, 2300);
   }
 
   $('#columns').addEventListener('click', (e) => {
+    if (e.target.closest('[data-fold]')) { state.prefs.showDone = !state.prefs.showDone; savePrefs(); renderBoard(); return; }
     const id = e.target.closest('[data-done]')?.dataset.done;
-    if (id) api.moveTask(id, 'done');
+    if (id) moveTo(id, 'done');
   });
 
-  // Drag and drop between columns (desktop).
-  let dragId = null;
-  $('#columns').addEventListener('dragstart', (e) => {
+  /** Moves a task on screen now, then tells the backend. */
+  function moveTo(id, column, order) {
+    const t = taskById(id);
+    if (!t) return;
+    t.column = column;
+    t.order = order != null ? order : Math.max(0, ...state.tasks.filter((x) => x.column === column && x !== t).map((x) => x.order || 0)) + 1;
+    renderBoard();
+    api.moveTask(id, column, t.order).catch((err) => toast('Could not move: ' + err));
+  }
+
+  // ---------- Drag tiles (mouse, pen and touch) ----------
+  // HTML5 drag and drop does not work in the app window (the window takes file
+  // drops) or on phones, so this uses pointer events. Mouse: press and move.
+  // Touch: hold 0.35 s, then move. Hold and let go without moving: tile color.
+  let drag = null;
+  const colsBox = $('#columns');
+  const tileSib = (el, dir) => { let s = el && el[dir]; while (s && !s.classList.contains('tile')) s = s[dir]; return s; };
+
+  colsBox.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
     const tile = e.target.closest('.tile');
     if (!tile) return;
-    dragId = tile.dataset.id;
-    tile.classList.add('dragging');
-    e.dataTransfer.effectAllowed = 'move';
+    const d = { tile, id: tile.dataset.id, pid: e.pointerId, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, touch: e.pointerType !== 'mouse', started: false, moved: false };
+    if (d.touch) d.timer = setTimeout(() => { if (drag === d) beginDrag(d); }, 350);
+    drag = d;
   });
-  $('#columns').addEventListener('dragend', () => { dragId = null; document.querySelectorAll('.dragging,.drop').forEach((el) => el.classList.remove('dragging', 'drop')); });
-  $('#columns').addEventListener('dragover', (e) => {
-    const col = e.target.closest('.col');
-    if (!col || !dragId) return;
-    e.preventDefault();
-    document.querySelectorAll('.col.drop').forEach((c) => c !== col && c.classList.remove('drop'));
-    col.classList.add('drop');
+  window.addEventListener('pointermove', (e) => {
+    const d = drag;
+    if (!d || e.pointerId !== d.pid) return;
+    d.px = e.clientX; d.py = e.clientY;
+    const dist = Math.hypot(d.px - d.x, d.py - d.y);
+    if (!d.started) {
+      if (d.touch) { if (dist > 10) { clearTimeout(d.timer); drag = null; } return; } // a scroll, not a drag
+      if (dist < 6) return;
+      beginDrag(d);
+    }
+    if (dist > 8) d.moved = true;
+    placeGhost(d);
+    hoverDrop(d);
   });
-  $('#columns').addEventListener('drop', (e) => {
-    const col = e.target.closest('.col');
-    if (!col || !dragId) return;
-    e.preventDefault();
-    const t = state.tasks.find((x) => x.id === dragId);
-    if (t && t.column !== col.dataset.col) api.moveTask(dragId, col.dataset.col);
-  });
+  window.addEventListener('pointerup', (e) => endDrag(e, false));
+  window.addEventListener('pointercancel', (e) => endDrag(e, true));
+  // Once a touch drag starts, stop the page from scrolling under the finger.
+  document.addEventListener('touchmove', (e) => { if (drag && drag.started) e.preventDefault(); }, { passive: false });
 
-  // Custom tile color: right-click on desktop, long-press on phones.
+  function beginDrag(d) {
+    d.started = true;
+    const r = d.tile.getBoundingClientRect();
+    d.ox = d.x - r.left; d.oy = d.y - r.top;
+    d.from = { col: d.tile.closest('[data-col]')?.dataset.col, prev: tileSib(d.tile, 'previousElementSibling')?.dataset.id, next: tileSib(d.tile, 'nextElementSibling')?.dataset.id };
+    const g = d.tile.cloneNode(true);
+    g.classList.add('ghost');
+    g.classList.remove('justdone');
+    g.style.width = r.width + 'px';
+    g.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(g);
+    d.ghost = g;
+    d.tile.classList.add('placeholder');
+    document.body.classList.add('dragging-tile');
+    if (d.touch && navigator.vibrate) navigator.vibrate(12);
+    placeGhost(d);
+    const loop = () => { autoScroll(d); d.raf = requestAnimationFrame(loop); };
+    d.raf = requestAnimationFrame(loop);
+  }
+  function placeGhost(d) {
+    if (d.ghost) d.ghost.style.transform = `translate(${d.px - d.ox}px, ${d.py - d.oy}px) rotate(${d.moved ? 2 : 0}deg) scale(1.03)`;
+  }
+  function hoverDrop(d) {
+    const el = document.elementFromPoint(d.px, d.py);
+    const zone = el && el.closest('#columns [data-col]');
+    $$('#columns [data-col].drop').forEach((z) => z !== zone && z.classList.remove('drop'));
+    if (!zone) return;
+    zone.classList.add('drop');
+    const host = zone.querySelector('.rows') || zone;
+    zone.querySelector('.hint')?.remove();
+    const before = [...host.querySelectorAll(':scope > .tile:not(.placeholder)')].find((t) => {
+      const r = t.getBoundingClientRect();
+      return d.py < r.top + r.height / 2;
+    });
+    if (before) { if (d.tile.nextElementSibling !== before) host.insertBefore(d.tile, before); }
+    else if (host.lastElementChild !== d.tile) host.appendChild(d.tile);
+  }
+  function autoScroll(d) {
+    for (const el of [colsBox, ...colsBox.querySelectorAll('.col')]) {
+      const r = el.getBoundingClientRect();
+      if (d.px < r.left || d.px > r.right || d.py < r.top || d.py > r.bottom) continue;
+      const before = el.scrollTop + el.scrollLeft;
+      if (el.scrollHeight > el.clientHeight) {
+        if (d.py < r.top + 48) el.scrollTop -= 10; else if (d.py > r.bottom - 48) el.scrollTop += 10;
+      }
+      if (el.scrollWidth > el.clientWidth) {
+        if (d.px < r.left + 40) el.scrollLeft -= 14; else if (d.px > r.right - 40) el.scrollLeft += 14;
+      }
+      if (el.scrollTop + el.scrollLeft !== before) hoverDrop(d);
+    }
+  }
+  function endDrag(e, cancelled) {
+    const d = drag;
+    if (!d || e.pointerId !== d.pid) return;
+    clearTimeout(d.timer);
+    drag = null;
+    if (!d.started) return;
+    cancelAnimationFrame(d.raf);
+    d.ghost.remove();
+    d.tile.classList.remove('placeholder');
+    document.body.classList.remove('dragging-tile');
+    $$('#columns [data-col].drop').forEach((z) => z.classList.remove('drop'));
+    const t = taskById(d.id);
+    if (cancelled || !t) { renderBoard(); return; }
+    if (d.touch && !d.moved) { renderBoard(); if (t.column !== 'done') openPicker(t.id, d.px, d.py); return; }
+    const col = d.tile.closest('[data-col]')?.dataset.col;
+    const prev = tileSib(d.tile, 'previousElementSibling')?.dataset.id;
+    const next = tileSib(d.tile, 'nextElementSibling')?.dataset.id;
+    if (!col || (col === d.from.col && prev === d.from.prev && next === d.from.next)) { renderBoard(); return; }
+    const a = prev ? taskById(prev)?.order : null;
+    const b = next ? taskById(next)?.order : null;
+    const order = a != null && b != null ? (a + b) / 2 : a != null ? a + 1 : b != null ? b - 1 : 1;
+    moveTo(t.id, col, order);
+  }
+
+  // Custom tile color: right-click on desktop, hold and let go on phones.
   const picker = $('#picker');
-  function openPicker(tile, x, y) {
-    const t = state.tasks.find((x) => x.id === tile.dataset.id);
+  function openPicker(id, x, y) {
+    const t = taskById(id);
     if (!t) return;
     picker.innerHTML = '<span>Tile color</span>' +
       SWATCHES.map(([n, c]) => `<button type="button" aria-label="${n}" data-c="${c}" style="background:${c}" class="${t.color === c ? 'on' : ''}"></button>`).join('') +
@@ -215,24 +419,17 @@
     picker.dataset.id = t.id;
     picker.hidden = false;
     const w = picker.offsetWidth, h = picker.offsetHeight;
-    picker.style.left = Math.min(x, innerWidth - w - 8) + 'px';
-    picker.style.top = Math.min(y, innerHeight - h - 8) + 'px';
+    picker.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + 'px';
+    picker.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
     picker.querySelector('button').focus();
   }
-  $('#columns').addEventListener('contextmenu', (e) => {
-    const tile = e.target.closest('.tile:not(.done)');
+  colsBox.addEventListener('contextmenu', (e) => {
+    const tile = e.target.closest('.tile');
     if (!tile) return;
-    e.preventDefault();
-    openPicker(tile, e.clientX, e.clientY);
+    e.preventDefault(); // on phones the picker opens on release instead
+    if (drag || e.pointerType === 'touch' || tile.classList.contains('done')) return;
+    openPicker(tile.dataset.id, e.clientX, e.clientY);
   });
-  let press;
-  $('#columns').addEventListener('touchstart', (e) => {
-    const tile = e.target.closest('.tile:not(.done)');
-    if (!tile) return;
-    const p = e.touches[0];
-    press = setTimeout(() => openPicker(tile, p.clientX, p.clientY), 450);
-  }, { passive: true });
-  ['touchend', 'touchmove', 'touchcancel'].forEach((ev) => $('#columns').addEventListener(ev, () => clearTimeout(press), { passive: true }));
   picker.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -240,7 +437,6 @@
     picker.hidden = true;
   });
   document.addEventListener('pointerdown', (e) => { if (!picker.hidden && !picker.contains(e.target)) picker.hidden = true; });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') picker.hidden = true; });
 
   // ---------- Board toggle ----------
   function applyBoardPref() {
@@ -250,8 +446,61 @@
   $('#toggle-board').addEventListener('click', () => { state.prefs.board = !state.prefs.board; savePrefs(); applyBoardPref(); });
   $('#close-board').addEventListener('click', () => { state.prefs.board = false; savePrefs(); applyBoardPref(); });
 
+  // ---------- Search UI ----------
+  function markCurrent() {
+    const n = search.hits.length;
+    $('#q-count').textContent = !search.q ? '' : n ? `${search.i + 1} of ${n}` : 'No matches';
+    $('#q-prev').disabled = $('#q-next').disabled = n < 2;
+    $$('#messages .msg.current').forEach((el) => el.classList.remove('current'));
+    const id = search.hits[search.i];
+    if (id != null) $(`#messages .msg[data-id="${CSS.escape(id)}"]`)?.classList.add('current');
+  }
+  function goHit(i) {
+    const n = search.hits.length;
+    if (!n) { search.i = -1; markCurrent(); return; }
+    search.i = ((i % n) + n) % n;
+    markCurrent();
+    const el = $('#messages .msg.current');
+    if (!el) return;
+    el.firstElementChild.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+  }
+  function openSearch() {
+    $('#search').hidden = false;
+    $('#open-search').setAttribute('aria-expanded', 'true');
+    $('#q').focus();
+    $('#q').select();
+  }
+  function closeSearch() {
+    $('#search').hidden = true;
+    $('#open-search').setAttribute('aria-expanded', 'false');
+    $('#q').value = '';
+    search.q = ''; search.hits = []; search.i = -1;
+    renderMessages(true);
+  }
+  $('#open-search').addEventListener('click', () => ($('#search').hidden ? openSearch() : closeSearch()));
+  $('#q-close').addEventListener('click', closeSearch);
+  $('#q-prev').addEventListener('click', () => goHit(search.i - 1));
+  $('#q-next').addEventListener('click', () => goHit(search.i + 1));
+  $('#q').addEventListener('input', () => {
+    search.q = $('#q').value.trim();
+    renderMessages();
+    goHit(search.hits.length - 1); // newest match first
+  });
+  $('#q').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); goHit(search.i + (e.shiftKey ? 1 : -1)); }
+    if (e.key === 'Escape') { e.stopPropagation(); closeSearch(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !$('#main').hidden) { e.preventDefault(); openSearch(); }
+    if (e.key === 'Escape') picker.hidden = true;
+  });
+
   // ---------- Composer ----------
   const input = $('#text');
+  let localN = 0;
   function syncComposer() {
     const typing = input.value.trim().length > 0;
     $('#send').hidden = !typing;
@@ -259,13 +508,38 @@
     $('#attach').hidden = typing;
   }
   input.addEventListener('input', syncComposer);
-  $('#composer').addEventListener('submit', async (e) => {
+
+  /** Shows the message at once, then sends it. "Reading…" shows until the board is updated. */
+  function sendNow(text, image, retry) {
+    const m = retry || { id: `local-${Date.now()}-${++localN}`, body: text, own: true, ts: Date.now(), reply: null, local: true, image: image ? { mxc: image.preview } : null };
+    m.pending = true;
+    m.failed = null;
+    if (!retry) state.messages.push(m);
+    if (image) state.images.set(m.image.mxc, image.url);
+    renderMessages(true);
+    const job = image ? api.sendImage(image.name, image.mime, image.b64, text || null, m.id) : api.sendText(text, m.id);
+    job.then(() => {
+      const x = findMsg(m.id);
+      if (x) { x.pending = false; x.local = false; }
+      renderMessages();
+    }).catch((err) => {
+      const x = findMsg(m.id);
+      if (x) { x.pending = false; x.failed = String(err); }
+      renderMessages();
+    });
+  }
+  $('#composer').addEventListener('submit', (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
     syncComposer();
-    try { await api.sendText(text); } catch (err) { input.value = text; syncComposer(); alert('Could not send: ' + err); }
+    sendNow(text);
+  });
+  $('#messages').addEventListener('click', (e) => {
+    const id = e.target.closest('[data-retry]')?.dataset.retry;
+    const m = id && state.messages.find((x) => x.id === id);
+    if (m) sendNow(m.body, null, m);
   });
   $('#attach').addEventListener('click', () => $('#file-pick').click());
   $('#camera').addEventListener('click', () => $('#file-camera').click());
@@ -274,10 +548,11 @@
     const buf = new Uint8Array(await file.arrayBuffer());
     let bin = '';
     for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    const caption = input.value.trim() || null;
+    const caption = input.value.trim();
     input.value = '';
     syncComposer();
-    await api.sendImage(file.name || 'photo.jpg', file.type || 'image/jpeg', btoa(bin), caption);
+    const preview = 'local:' + Date.now() + '-' + (++localN);
+    sendNow(caption, { name: file.name || 'photo.jpg', mime: file.type || 'image/jpeg', b64: btoa(bin), preview, url: URL.createObjectURL(file) });
   }
   $('#file-pick').addEventListener('change', (e) => { sendFile(e.target.files[0]); e.target.value = ''; });
   $('#file-camera').addEventListener('change', (e) => { sendFile(e.target.files[0]); e.target.value = ''; });
@@ -286,9 +561,8 @@
     const f = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
     if (f) { e.preventDefault(); sendFile(f); }
   });
-  $('#inbox').addEventListener('dragover', (e) => { if (!dragId) e.preventDefault(); });
+  $('#inbox').addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
   $('#inbox').addEventListener('drop', (e) => {
-    if (dragId) return;
     const f = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
     if (f) { e.preventDefault(); sendFile(f); }
   });
@@ -299,13 +573,16 @@
   }
   $('#open-settings').addEventListener('click', () => show('settings'));
   $('#close-settings').addEventListener('click', () => show('main'));
-  document.querySelectorAll('#settings .tab').forEach((tab) => tab.addEventListener('click', () => {
-    document.querySelectorAll('#settings .tab').forEach((t) => t.classList.toggle('active', t === tab));
-    document.querySelectorAll('#settings .pane').forEach((p) => { p.hidden = p.dataset.pane !== tab.dataset.tab; });
+  $$('#settings .tab').forEach((tab) => tab.addEventListener('click', () => {
+    $$('#settings .tab').forEach((t) => t.classList.toggle('active', t === tab));
+    $$('#settings .pane').forEach((p) => { p.hidden = p.dataset.pane !== tab.dataset.tab; });
   }));
   function setSwitch(el, on) { el.setAttribute('aria-checked', String(!!on)); }
+  const isOn = (el) => el.getAttribute('aria-checked') === 'true';
   $('#celebrate').addEventListener('click', () => { state.prefs.celebrate = !state.prefs.celebrate; savePrefs(); setSwitch($('#celebrate'), state.prefs.celebrate); });
+
   function applyStatus(st) {
+    state.status = st;
     $('#sync-user').textContent = st.user || '–';
     $('#sync-device').textContent = st.device || '–';
     const smart = st.smart || {};
@@ -315,11 +592,44 @@
       : smart.enabled
         ? (smart.available ? 'On. Uses the small model on this device, with the lite rules as backup.' : 'On, but the model file is not downloaded yet. Lite rules are used until it is.')
         : 'Off. Lite rules read dates, times and "urgent" with no model.';
+    const style = st.style || {};
+    setSwitch($('#st-tidy'), style.tidy !== false);
+    setSwitch($('#st-emojis'), !!style.emojis);
+    if (document.activeElement !== $('#st-custom')) $('#st-custom').value = style.custom || '';
+    $('#st-custom-note').textContent = smart.enabled && smart.available
+      ? 'The on-device model follows these rules.'
+      : 'Your own rules need Smart parsing. Clear titles and emojis also work without it.';
+    stylePreview();
   }
-  $('#smart').addEventListener('click', async () => {
-    const on = $('#smart').getAttribute('aria-checked') !== 'true';
-    applyStatus(await api.setSmart(on));
+  $('#smart').addEventListener('click', async () => applyStatus(await api.setSmart(!isOn($('#smart')))));
+
+  // Title style: clear titles, emojis, your own rules.
+  function currentStyle() {
+    return { tidy: isOn($('#st-tidy')), emojis: isOn($('#st-emojis')), custom: $('#st-custom').value.trim() };
+  }
+  function stylePreview() {
+    const s = currentStyle();
+    $('#st-preview-title').textContent = (s.emojis ? '🦷 ' : '') + (s.tidy ? 'Call the dentist' : 'i need to call the dentist pls');
+  }
+  async function saveStyle() {
+    stylePreview();
+    try {
+      applyStatus(await api.setStyle(currentStyle()));
+      $('#st-saved').textContent = 'Saved';
+      clearTimeout(saveStyle.t);
+      saveStyle.t = setTimeout(() => { $('#st-saved').textContent = ''; }, 1500);
+    } catch (err) { $('#st-saved').textContent = 'Not saved: ' + err; }
+  }
+  ['#st-tidy', '#st-emojis'].forEach((sel) => $(sel).addEventListener('click', () => { setSwitch($(sel), !isOn($(sel))); saveStyle(); }));
+  $('#st-custom').addEventListener('input', () => { clearTimeout(saveStyle.d); saveStyle.d = setTimeout(saveStyle, 700); });
+  $('#st-presets').addEventListener('click', (e) => {
+    const rule = e.target.closest('button')?.dataset.rule;
+    const box = $('#st-custom');
+    if (!rule || box.value.includes(rule)) return;
+    box.value = (box.value.trim() ? box.value.trim().replace(/\.?$/, '. ') : '') + rule;
+    saveStyle();
   });
+
   $('#logout').addEventListener('click', async () => {
     if (!confirm('Log out of this device? Your tasks stay in your Matrix account.')) return;
     await api.logout();
@@ -350,6 +660,14 @@
     show('main');
     if (!listening) {
       listening = true;
+      api.on('chat-ack', ({ local_id, id }) => {
+        state.acks.set(local_id, id);
+        const m = state.messages.find((x) => x.id === local_id);
+        const dup = state.messages.find((x) => x.id === id);
+        if (m && dup) { dup.pending = m.pending; dup.local = m.local; state.messages.splice(state.messages.indexOf(m), 1); }
+        else if (m) m.id = id;
+        renderMessages();
+      });
       api.on('chat', upsertMessage);
       api.on('board', (tasks) => { state.tasks = tasks; renderBoard(); });
       api.on('completed', ({ id, title }) => { justDone = id; renderBoard(); celebrate(title); });
@@ -361,13 +679,14 @@
     const data = await api.load();
     state.messages = data.messages;
     state.tasks = data.tasks;
-    renderMessages();
+    renderMessages(true);
     renderBoard();
     if (api.demo) $('#sync-label').textContent = 'Demo mode · not synced';
   }
 
   applyAccent();
   applyBoardPref();
+  applyView();
   setSwitch($('#celebrate'), state.prefs.celebrate);
   syncComposer();
   api.status().then((st) => (st.logged_in ? start(st) : show('login'))).catch((e) => { show('login'); $('#login-error').textContent = String(e); });
