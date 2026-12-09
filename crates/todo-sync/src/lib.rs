@@ -97,11 +97,14 @@ impl Inbox {
         data_dir.join("session.json")
     }
 
-    async fn build_client(homeserver: &str, data_dir: &Path) -> Result<Client> {
+    /// `known_url`: the homeserver URL saved at login. Then no network is
+    /// needed to open the client, so the app starts offline too. Without it
+    /// the server name is looked up (needs the network).
+    async fn build_client(homeserver: &str, data_dir: &Path, known_url: bool) -> Result<Client> {
         std::fs::create_dir_all(data_dir)?;
-        let builder = Client::builder()
-            .server_name_or_homeserver_url(homeserver)
-            .sqlite_store(data_dir.join("store"), None);
+        let builder = Client::builder();
+        let builder = if known_url { builder.homeserver_url(homeserver) } else { builder.server_name_or_homeserver_url(homeserver) };
+        let builder = builder.sqlite_store(data_dir.join("store"), None);
         #[cfg(target_os = "android")]
         let builder = builder.http_client(android_http_client()?);
         Ok(builder.build().await?)
@@ -126,7 +129,11 @@ impl Inbox {
     ///
     /// `device_name` is what other devices see, for example "Mac" or "Pixel".
     pub async fn login(homeserver: &str, user: &str, password: &str, device_name: &str, data_dir: &Path) -> Result<Self> {
-        let client = Self::build_client(homeserver, data_dir).await?;
+        // A new login is a new device. Keys left from an earlier device (for
+        // example after a crash) would not match it, so start clean.
+        let _ = std::fs::remove_file(Self::session_file(data_dir));
+        let _ = std::fs::remove_dir_all(data_dir.join("store"));
+        let client = Self::build_client(homeserver, data_dir, false).await?;
         client.matrix_auth().login_username(user, password).initial_device_display_name(device_name).send().await?;
         let session = client.matrix_auth().session().ok_or_else(|| SyncError::Other("no session after login".into()))?;
         let saved = SavedSession { homeserver: client.homeserver().to_string(), session };
@@ -141,7 +148,7 @@ impl Inbox {
             return Ok(None);
         }
         let saved: SavedSession = serde_json::from_slice(&std::fs::read(file)?)?;
-        let client = Self::build_client(&saved.homeserver, data_dir).await?;
+        let client = Self::build_client(&saved.homeserver, data_dir, true).await?;
         client.matrix_auth().restore_session(saved.session, RoomLoadSettings::default()).await?;
         Ok(Some(Self::wrap(client, data_dir)))
     }

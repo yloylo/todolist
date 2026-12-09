@@ -1036,6 +1036,15 @@
   }));
   function setSwitch(el, on) { el.setAttribute('aria-checked', String(!!on)); }
   const isOn = (el) => el.getAttribute('aria-checked') === 'true';
+  function paintStart() {
+    $$('#phone-start button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.start === (state.prefs.phoneStart || 'chat'))));
+  }
+  $('#phone-start').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-start]');
+    if (!b) return;
+    state.prefs.phoneStart = b.dataset.start; savePrefs(); paintStart();
+  });
+  paintStart();
   $('#celebrate').addEventListener('click', () => { state.prefs.celebrate = !state.prefs.celebrate; savePrefs(); setSwitch($('#celebrate'), state.prefs.celebrate); });
 
   function applyStatus(st) {
@@ -1202,10 +1211,25 @@
   }
 
   applyAccent();
+  // On a phone, one page fills the screen. Open on the page picked in
+  // Settings > Appearance (the chat by default), not the last one open.
+  if (window.innerWidth <= 860) {
+    const start = state.prefs.phoneStart || 'chat';
+    state.prefs.board = start === 'board';
+    state.prefs.notes = start === 'notes';
+  }
   applyBoardPref();
   applyNotesPref();
   applyView();
   setSwitch($('#celebrate'), state.prefs.celebrate);
   syncComposer();
-  api.status().then((st) => (st.logged_in ? start(st) : show('login'))).catch((e) => { show('login'); $('#login-error').textContent = String(e); });
+  function startNotes(st) {
+    if (st.last_crash) setTimeout(() => toast('The app stopped last time: ' + st.last_crash), 800);
+  }
+  api.status().then((st) => {
+    startNotes(st);
+    if (st.logged_in) return start(st);
+    show('login');
+    if (st.restore_error) $('#login-error').textContent = 'Your saved login could not be opened, so please log in again. (' + st.restore_error + ')';
+  }).catch((e) => { show('login'); $('#login-error').textContent = String(e); });
 })();

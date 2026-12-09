@@ -50,6 +50,8 @@ struct AppState {
     pending_external: Mutex<std::collections::HashSet<String>>,
     /// The extra lock, as this device sees it.
     vault: Mutex<VaultState>,
+    restore_error: Mutex<Option<String>>,
+    last_crash: Mutex<Option<String>>,
 }
 
 /// The optional extra lock ("double encryption") on this device.
@@ -175,6 +177,8 @@ impl AppState {
             style: prefs.style,
             external: !prefs.skip_external,
             vault: *self.vault.lock().unwrap(),
+            restore_error: if inbox.is_none() { self.restore_error.lock().unwrap().clone() } else { None },
+            last_crash: self.last_crash.lock().unwrap().take(),
         }
     }
 }
@@ -189,6 +193,10 @@ struct Smart {
 #[derive(Serialize)]
 struct Status {
     vault: VaultState,
+    /// Why the saved login could not be opened, if it failed at start.
+    restore_error: Option<String>,
+    /// The last crash, shown once after the app starts again.
+    last_crash: Option<String>,
     /// Turn messages from other Matrix apps into tasks on this device.
     external: bool,
     logged_in: bool,
@@ -801,6 +809,16 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            // Keep the last crash in a file, and show it once on the next start.
+            let crash_file = data_dir.join("crash.log");
+            let last_crash = std::fs::read_to_string(&crash_file).ok().filter(|t| !t.trim().is_empty());
+            let _ = std::fs::remove_file(&crash_file);
+            let default_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let at = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+                let _ = std::fs::write(&crash_file, format!("{}{at}", info.payload_as_str().unwrap_or("unknown error")));
+                default_hook(info);
+            }));
             let prefs: Prefs = std::fs::read(data_dir.join("prefs.json"))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
@@ -822,11 +840,21 @@ pub fn run() {
                 local_seq: AtomicU64::new(0),
                 pending_external: Mutex::new(Default::default()),
                 vault: Mutex::new(VaultState::Off),
+                restore_error: Mutex::new(None),
+                last_crash: Mutex::new(last_crash),
             });
             // Log in again from the saved session, without blocking the window.
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
-                if let Ok(Some(inbox)) = Inbox::restore(&data_dir.join("matrix")).await {
+                let restored = match Inbox::restore(&data_dir.join("matrix")).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!("could not open the saved login: {e}");
+                        *handle.state::<AppState>().restore_error.lock().unwrap() = Some(e.to_string());
+                        None
+                    }
+                };
+                if let Some(inbox) = restored {
                     let h = handle.clone();
                     // Mark as logged in now; history loads in the background.
                     *h.state::<AppState>().inbox.write().await = Some(inbox.clone());

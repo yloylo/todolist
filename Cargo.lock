@@ -3699,12 +3699,14 @@ dependencies = [
  "chrono",
  "matrix-sdk",
  "mime",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "todo-core",
  "tokio",
  "tracing",
+ "webpki-root-certs",
 ]
 
 [[package]]

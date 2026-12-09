@@ -573,3 +573,31 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
 #vault-pause[data-armed="1"] { background: #FF6B5A; color: #000; }
 .locked-banner { margin: 8px 12px 0; padding: 10px 14px; border-radius: 14px; border: 1px solid var(--accent); background: #000; color: var(--fg); text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
 .locked-banner[hidden] { display: none; }
+
+/* Settings on a phone: a back row, then all sections as chips that wrap,
+   so none hide off the side. Tighter spacing, room for the status bar. */
+@media (max-width: 860px) {
+  #settings nav { flex-wrap: wrap; overflow: visible; gap: 6px; padding: max(10px, env(safe-area-inset-top)) 12px 10px; }
+  #settings .back { width: 100%; padding: 8px 4px; margin: 0 0 2px; font-size: 15px; }
+  #settings .tab { padding: 8px 12px; border-radius: 999px; font-size: 13px; border: 1px solid var(--line); }
+  #settings .tab.active { border-color: transparent; background: #222; }
+  .panes { padding: 16px 14px max(24px, env(safe-area-inset-bottom)); }
+  .pane { gap: 14px; }
+  .pane h1 { font-size: 22px; }
+  .card { padding: 16px; border-radius: 16px; }
+  .card.row { gap: 12px; }
+  .card.row.wrap { flex-direction: column; align-items: stretch; }
+  .card.row.wrap .seg { margin-left: 0; align-self: flex-start; }
+  .card .switch { flex-shrink: 0; }
+  .kv { grid-template-columns: auto minmax(0, 1fr); }
+  .kv b { overflow-wrap: anywhere; }
+}
+
+/* Phones: the ⋯ button sits in the bottom corner, so titles keep their
+   width and words do not break into pieces. */
+@media (max-width: 860px), (hover: none) {
+  .tile:not(.sticky):not(.row) { position: relative; }
+  .tile:not(.row) .top .tile-more { position: absolute; right: 6px; bottom: 6px; margin: 0; width: 24px; height: 24px; z-index: 1; }
+  .tile .title { min-width: 0; overflow-wrap: break-word; hyphens: auto; }
+  .sticky { padding-bottom: 30px; }
+}
