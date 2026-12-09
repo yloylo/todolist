@@ -7,9 +7,10 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "build:smart": "tauri build --features smart",
-    "android:init": "tauri android init",
+    "android:init": "tauri android init && npm run android:icons",
     "android:dev": "tauri android dev",
-    "android:build": "tauri android build --apk --target aarch64"
+    "android:build": "npm run android:icons && tauri android build --apk --target aarch64",
+    "android:icons": "node -e \"require('fs').cpSync('src-tauri/icons/android','src-tauri/gen/android/app/src/main/res',{recursive:true})\""
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0"

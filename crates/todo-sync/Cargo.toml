@@ -19,3 +19,9 @@ mime = "0.3"
 chacha20poly1305 = "0.10"
 argon2 = "0.5"
 base64 = "0.22"
+
+# Android: the system certificate check needs extra Java setup, so the
+# Matrix client checks servers against a built-in list of trusted roots.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+webpki-root-certs = "1"

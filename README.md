@@ -95,6 +95,8 @@ And to build an APK:
 npm run android:build
 ```
 
+`android:build` first copies the launcher icons from `app/src-tauri/icons/android/` (made by `icons/make_android_icon.py`) into the Android project.
+
 The APK is in `app/src-tauri/gen/android/app/build/outputs/apk/universal/release/`. Gradle makes it unsigned; sign it with `apksigner` (from the Android build tools), or install a debug build with `npm run tauri android build -- --debug`.
 
 On Linux without Android Studio, the command-line tools are enough: install `platform-tools`, `platforms;android-35`, `build-tools;35.0.0` and `ndk;27.2.12479018` with `sdkmanager`, then set `ANDROID_HOME` and `NDK_HOME`.

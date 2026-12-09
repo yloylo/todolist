@@ -77,6 +77,21 @@ pub struct Inbox {
     vault: Arc<std::sync::RwLock<Option<(Vault, bool)>>>,
 }
 
+/// On Android the default certificate check asks the Java side, which this
+/// app does not set up, and the app crashes. So check servers against the
+/// Mozilla root list built into the app instead.
+#[cfg(target_os = "android")]
+fn android_http_client() -> Result<reqwest::Client> {
+    let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok());
+    Ok(reqwest::Client::builder()
+        .tls_certs_only(roots)
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| std::io::Error::other(e.to_string()))?)
+}
+
 impl Inbox {
     fn session_file(data_dir: &Path) -> PathBuf {
         data_dir.join("session.json")
@@ -84,11 +99,12 @@ impl Inbox {
 
     async fn build_client(homeserver: &str, data_dir: &Path) -> Result<Client> {
         std::fs::create_dir_all(data_dir)?;
-        Ok(Client::builder()
+        let builder = Client::builder()
             .server_name_or_homeserver_url(homeserver)
-            .sqlite_store(data_dir.join("store"), None)
-            .build()
-            .await?)
+            .sqlite_store(data_dir.join("store"), None);
+        #[cfg(target_os = "android")]
+        let builder = builder.http_client(android_http_client()?);
+        Ok(builder.build().await?)
     }
 
     fn wrap(client: Client, data_dir: &Path) -> Self {
