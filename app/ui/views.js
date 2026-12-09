@@ -24,9 +24,37 @@ window.TodoViews = function (ctx) {
   ] };
   let editDesk = false;
   const ZONE_HINT = { pile: 'New things land here.', work: 'Slide right as you get further.' };
+  // A saved desk can be broken (for example an area with no width, saved by
+  // an older version). Repair it here so the desk always draws: valid roles
+  // and colors, a real width for every area, and one Done tray at the end.
+  const ROLE_W = { pile: 0.36, work: 0.53, tray: 0.11 };
+  function cleanZones(raw) {
+    if (!Array.isArray(raw)) return null;
+    const seen = new Set();
+    let zones = raw.filter((z) => z && typeof z === 'object').map((z, i) => {
+      const role = ['pile', 'work', 'tray'].includes(z.role) ? z.role : 'work';
+      let id = typeof z.id === 'string' && z.id ? z.id : role + i;
+      if (seen.has(id)) id += '-' + i;
+      seen.add(id);
+      const w = Number(z.w);
+      return {
+        id, role,
+        name: typeof z.name === 'string' && z.name.trim() ? z.name : (DEFAULT_DESK.zones.find((d) => d.role === role) || DEFAULT_DESK.zones[1]).name,
+        w: Number.isFinite(w) && w > 0.01 ? Math.min(w, 5) : ROLE_W[role],
+        color: z.color === 'accent' || /^#[0-9a-fA-F]{6}$/.test(z.color || '') ? z.color : (DEFAULT_DESK.zones.find((d) => d.role === role) || {}).color || '#FFE27A',
+      };
+    });
+    // One pile at most (first), one tray (last), and at least one work area.
+    const pile = zones.find((z) => z.role === 'pile');
+    const tray = zones.find((z) => z.role === 'tray') || { ...DEFAULT_DESK.zones[2] };
+    const works = zones.filter((z) => z.role === 'work');
+    if (!works.length) works.push({ ...DEFAULT_DESK.zones[1] });
+    zones = [...(pile ? [pile] : []), ...works, tray];
+    return zones;
+  }
   function deskZones() {
     const l = state.layouts && state.layouts.desk;
-    const zones = l && Array.isArray(l.zones) && l.zones.length ? l.zones : DEFAULT_DESK.zones;
+    const zones = (l && cleanZones(l.zones)) || DEFAULT_DESK.zones;
     const total = zones.reduce((n, z) => n + (+z.w || 0), 0) || 1;
     let x = 0;
     return zones.map((z) => { const w = (+z.w || 0) / total; const out = { ...z, x, w }; x += w; return out; });
@@ -111,6 +139,7 @@ window.TodoViews = function (ctx) {
     place(t, 'desk', [Math.max(x, z.x + 0.002), y], progress, 'doing');
   }
   function saveDesk(d) {
+    d = { ...d, zones: cleanZones(d.zones) || DEFAULT_DESK.zones };
     state.layouts = Object.assign({}, state.layouts, { desk: d });
     renderBoard();
     api.setLayout('desk', d).catch((err) => toast('Could not save the desk: ' + err));
@@ -158,12 +187,14 @@ window.TodoViews = function (ctx) {
     if (!bar || e.button !== 0) return false;
     const i = +bar.dataset.zsplit;
     const board = bar.parentElement.getBoundingClientRect();
+    if (!(board.width > 0)) return true;
     const d = copyDesk();
     const [l, r] = [d.zones[i], d.zones[i + 1]];
     const start = { x: e.clientX, l: l.w, r: r.w };
     const els = [...bar.parentElement.querySelectorAll('.zone')];
     const move = (ev) => {
       const dx = (ev.clientX - start.x) / board.width;
+      if (!Number.isFinite(dx)) return;
       const pair = start.l + start.r;
       l.w = Math.round(clamp(start.l + dx, 0.06, pair - 0.06) * 100) / 100; r.w = +(pair - l.w).toFixed(4);
       let x = 0; const total = d.zones.reduce((n, z) => n + z.w, 0);
