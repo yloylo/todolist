@@ -6,7 +6,9 @@ window.TodoViews = function (ctx) {
   const hash = (s) => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967295; };
   const placeOf = (t, view) => (t.places || {})[view];
   const progressOf = (t) => (t.column === 'done' ? 100 : Math.max(t.progress || 0, t.column === 'doing' ? 15 : 0));
-  const ROOM_COLORS = ['#C3B5FF', '#FFE27A', '#FFA8D9', '#9EEBC0', '#9FD8FF', '#FF9F8A', '#C6FF3D'];
+  const ROOM_COLORS = ['#C3B5FF', '#FFE27A', '#FFA8D9', '#9EEBC0', '#9FD8FF', '#FF9F8A', 'accent'];
+  // 'accent' (and the old lime default) follow your accent color.
+  const colorOf = (c) => (c === 'accent' || c === '#C6FF3D' || !/^#[0-9a-fA-F]{6}$/.test(c || '') ? 'var(--accent)' : c);
   const ringHtml = (t, c) => {
     const p = progressOf(t);
     return `<span class="pring" style="--p:${p};--c:${c}" title="${p}% done"><b>${p}</b></span>`;
@@ -18,7 +20,7 @@ window.TodoViews = function (ctx) {
   const DEFAULT_DESK = { zones: [
     { id: 'pile', name: '📥 The pile', w: 0.36, role: 'pile', color: '#C3B5FF' },
     { id: 'desk', name: '🖐️ On my desk', w: 0.53, role: 'work', color: '#FFE27A' },
-    { id: 'tray', name: '📤 Done', w: 0.11, role: 'tray', color: '#C6FF3D' },
+    { id: 'tray', name: '📤 Done', w: 0.11, role: 'tray', color: 'accent' },
   ] };
   let editDesk = false;
   const ZONE_HINT = { pile: 'New things land here.', work: 'Slide right as you get further.' };
@@ -81,8 +83,8 @@ window.TodoViews = function (ctx) {
       if (z) (inZone[z.id] = inZone[z.id] || []).push(t);
     }
     const zoneHtml = zones.map((z, i) => {
-      const style = `--c:${z.color};left:${z.x * 100}%;width:calc(${z.w * 100}% - ${i < zones.length - 1 ? 8 : 0}px)`;
-      const tools = editDesk ? `<span class="room-tools"><button type="button" class="rt" data-zone-color="${esc(z.id)}" aria-label="Change color" style="background:${z.color}"></button>${z.role === 'work' && works.length > 1 ? armBtn('data-zone-delete', z.id, 'Delete area') : ''}</span>` : '';
+      const style = `--c:${colorOf(z.color)};left:${z.x * 100}%;width:calc(${z.w * 100}% - ${i < zones.length - 1 ? 8 : 0}px)`;
+      const tools = editDesk ? `<span class="room-tools"><button type="button" class="rt" data-zone-color="${esc(z.id)}" aria-label="Change color" style="background:${colorOf(z.color)}"></button>${z.role === 'work' && works.length > 1 ? armBtn('data-zone-delete', z.id, 'Delete area') : ''}</span>` : '';
       const name = editDesk ? nameIn('zone', z.id, z.name) : `<span class="zname" data-rename="zone:${esc(z.id)}" title="Double-click to rename">${esc(z.name)}</span>`;
       const split = editDesk && i < zones.length - 1 ? `<span class="zsplit" data-zsplit="${i}" style="left:calc(${(z.x + z.w) * 100}% - 8px)" aria-label="Drag to resize" title="Drag to resize"></span>` : '';
       if (z.role === 'tray') {
@@ -96,8 +98,7 @@ window.TodoViews = function (ctx) {
         <h3>${name} <span>${n}</span>${tools}</h3>${editDesk ? '' : `<p>${ZONE_HINT[z.role] || ''}</p>`}</section>${split}`;
     }).join('');
     const notes = editDesk ? '' : zones.filter((z) => z.role !== 'tray').map((z) => (inZone[z.id] || []).map((t, i) => stickyHtml(t, deskSpot(t, i, z, zones))).join('')).join('');
-    return `<div class="house-bar"><button type="button" class="mini${editDesk ? ' on' : ''}" data-edit-desk>${editDesk ? 'Done editing' : 'Edit desk'}</button>${editDesk ? '<button type="button" class="mini" data-add-zone>+ Add area</button><button type="button" class="mini" data-reset-desk>Reset</button><span class="muted">Type to rename. Drag the bars between areas to resize.</span>' : '<span class="muted">Drop a note in the tray to finish it.</span>'}</div>
-      <div class="freeboard desk-board${editDesk ? ' editing' : ''}" data-view="desk">${zoneHtml}${notes}</div>`;
+    return `<div class="freeboard desk-board${editDesk ? ' editing' : ''}" data-view="desk">${zoneHtml}${notes}</div>`;
   }
   function dropDesk(t, x, y, w) {
     const zones = deskZones();
@@ -229,7 +230,7 @@ window.TodoViews = function (ctx) {
     { id: 'bedroom', name: '🛏️ Bedroom · ideas', x: 0, y: 0.5, w: 0.3, h: 0.5, color: '#FFA8D9', role: 'ideas' },
     { id: 'garage', name: '🔧 Garage', x: 0.3, y: 0.5, w: 0.38, h: 0.5, color: '#9EEBC0' },
     { id: 'hall', name: '🚪 Hallway · almost', x: 0.68, y: 0, w: 0.2, h: 1, color: '#FF9F8A', role: 'almost' },
-    { id: 'door', name: '🌤️ Out the door', x: 0.88, y: 0.32, w: 0.12, h: 0.36, color: '#C6FF3D', role: 'door' },
+    { id: 'door', name: '🌤️ Out the door', x: 0.88, y: 0.32, w: 0.12, h: 0.36, color: 'accent', role: 'door' },
   ] };
   let editRooms = false;
   const house = () => {
@@ -260,9 +261,9 @@ window.TodoViews = function (ctx) {
     const open = items.filter((t) => t.column !== 'done');
     const done = items.length - open.length;
     const counts = {};
-    const rooms = h.rooms.map((r) => `<section class="room${r.role === 'door' ? ' door' : ''}" style="--c:${r.color};left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%" data-room="${esc(r.id)}" ${r.role === 'door' ? 'data-col="done"' : ''}>
+    const rooms = h.rooms.map((r) => `<section class="room${r.role === 'door' ? ' door' : ''}" style="--c:${colorOf(r.color)};left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%" data-room="${esc(r.id)}" ${r.role === 'door' ? 'data-col="done"' : ''}>
         <header class="room-head">${editRooms ? nameIn('room', r.id, r.name) : `<span class="room-name" data-rename="room:${esc(r.id)}" title="Double-click to rename">${esc(r.name)}</span>`}${r.role === 'door' ? `<span class="room-n">${done} done</span>` : ''}
-        ${editRooms ? `<span class="room-tools"><button type="button" class="rt" data-room-color="${esc(r.id)}" aria-label="Change color" style="background:${r.color}"></button>${r.role === 'door' ? '' : armBtn('data-room-delete', r.id, 'Delete room')}</span>` : ''}</header>
+        ${editRooms ? `<span class="room-tools"><button type="button" class="rt" data-room-color="${esc(r.id)}" aria-label="Change color" style="background:${colorOf(r.color)}"></button>${r.role === 'door' ? '' : armBtn('data-room-delete', r.id, 'Delete room')}</span>` : ''}</header>
         ${editRooms ? '<span class="room-size" aria-label="Resize room"></span>' : ''}
       </section>`).join('');
     const nodes = editRooms ? '' : open.map((t) => {
@@ -270,8 +271,7 @@ window.TodoViews = function (ctx) {
       const at = houseSpot(t, counts);
       return `<article class="tile hpill free" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%" data-id="${esc(t.id)}">${ringHtml(t, p.c)}<span class="title">${esc(t.title)}</span></article>`;
     }).join('');
-    return `<div class="house-bar"><button type="button" class="mini${editRooms ? ' on' : ''}" data-edit-rooms>${editRooms ? 'Done editing' : 'Edit rooms'}</button>${editRooms ? '<button type="button" class="mini" data-add-room>+ Add room</button><button type="button" class="mini" data-reset-rooms>Reset</button><span class="muted">Type to rename. Drag a room by its top bar. Drag the corner to resize.</span>' : '<span class="muted">Walk a task out the door to finish it.</span>'}</div>
-      <div class="freeboard house-board${editRooms ? ' editing' : ''}" data-view="house">${rooms}${nodes}</div>`;
+    return `<div class="freeboard house-board${editRooms ? ' editing' : ''}" data-view="house">${rooms}${nodes}</div>`;
   }
   function dropHouse(t, x, y, w, h) {
     const cx = x + w / 2, cy = y + h / 2;
@@ -448,9 +448,26 @@ window.TodoViews = function (ctx) {
     else if (view === 'house') dropHouse(t, x, y, w, h);
   }
 
+  // Buttons for the board header (next to Archive), so they take no row.
+  const PEN = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg>';
+  function tools(view) {
+    if (view === 'desk') {
+      return editDesk
+        ? '<button type="button" class="mini on" data-edit-desk title="Type to rename. Drag the bars between areas to resize.">Done</button><button type="button" class="mini" data-add-zone>+ Area</button><button type="button" class="mini" data-reset-desk>Reset</button>'
+        : `<button type="button" class="icon-btn small" data-edit-desk aria-label="Edit desk" title="Edit desk: rename, resize, add areas">${PEN}</button>`;
+    }
+    if (view === 'house') {
+      return editRooms
+        ? '<button type="button" class="mini on" data-edit-rooms title="Type to rename. Drag a room by its top bar. Drag the corner to resize.">Done</button><button type="button" class="mini" data-add-room>+ Room</button><button type="button" class="mini" data-reset-rooms>Reset</button>'
+        : `<button type="button" class="icon-btn small" data-edit-rooms aria-label="Edit rooms" title="Edit rooms: rename, resize, add rooms">${PEN}</button>`;
+    }
+    return '';
+  }
+
   const renderers = { desk: renderDesk, orbit: renderOrbit, house: renderHouse, agenda: renderAgenda, focus: renderFocus };
   return {
     has: (v) => v in renderers,
+    tools,
     render: (v) => renderers[v](),
     dropFree,
     click: (b) => deskClick(b) || houseClick(b) || focusClick(b),

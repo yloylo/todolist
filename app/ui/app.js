@@ -70,8 +70,19 @@
   function applyAccent() {
     document.documentElement.style.setProperty('--accent', state.prefs.accent);
     const box = $('#accent-swatches');
-    box.innerHTML = ACCENTS.map(([n, c]) => `<button type="button" aria-label="${n}" style="--c:${c}" class="${c === state.prefs.accent ? 'on' : ''}" data-c="${c}"></button>`).join('');
+    const own = !ACCENTS.some(([, c]) => c === state.prefs.accent);
+    box.innerHTML = ACCENTS.map(([n, c]) => `<button type="button" aria-label="${n}" style="--c:${c}" class="${c === state.prefs.accent ? 'on' : ''}" data-c="${c}"></button>`).join('') +
+      `<label class="own-c${own ? ' on' : ''}" title="Pick your own color" style="--c:${own ? state.prefs.accent : '#333'}"><span class="sr-only">Your own color</span><input type="color" id="accent-pick" value="${state.prefs.accent}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></label>`;
+    // Black text sits on the accent, so a very dark color is hard to read.
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(state.prefs.accent.slice(i, i + 2), 16) / 255);
+    $('#accent-warn').hidden = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4;
   }
+  $('#accent-swatches').addEventListener('input', (e) => {
+    if (e.target.id === 'accent-pick') document.documentElement.style.setProperty('--accent', e.target.value); // live preview
+  });
+  $('#accent-swatches').addEventListener('change', (e) => {
+    if (e.target.id === 'accent-pick' && /^#[0-9a-f]{6}$/i.test(e.target.value)) { state.prefs.accent = e.target.value; savePrefs(); applyAccent(); }
+  });
   $('#accent-swatches').addEventListener('click', (e) => {
     const c = e.target.closest('button')?.dataset.c;
     if (c) { state.prefs.accent = c; savePrefs(); applyAccent(); }
@@ -255,15 +266,24 @@
     const m = t.source_event && state.messages.find((x) => x.id === t.source_event);
     return m ? new Date(m.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
   }
+  function noteWhen(t) {
+    const m = t.source_event && state.messages.find((x) => x.id === t.source_event);
+    if (!m) return '';
+    const d = new Date(m.ts);
+    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const today = new Date().toDateString() === d.toDateString();
+    return today ? `Today ${time}` : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+  }
   function noteHtml(t) {
     const c = isHex(t.color) ? t.color : NOTE_C;
     const body = t.body && t.body.trim().replace(/\.$/, '').toLowerCase() !== t.title.toLowerCase() ? `<p class="note-body">${esc(t.body)}</p>` : '';
     const link = /^https?:\/\/\S+$/.test(t.body || t.title) ? `<a class="note-link" href="${esc(t.body || t.title)}" target="_blank" rel="noopener">Open link</a>` : '';
     return `<article class="tile note-card" style="--c:${c}" data-id="${esc(t.id)}">
       ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}" draggable="false">` : ''}
+      ${noteWhen(t) ? `<span class="note-time">${esc(noteWhen(t))}</span>` : ''}
+        <button type="button" class="note-more" data-note-menu="${esc(t.id)}" aria-label="Note options" aria-haspopup="menu" title="Options">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
       <span class="title">${esc(t.title)}</span>${body}${link}
-      <div class="note-foot"><span class="sub">${esc(noteDate(t))}</span>
-        <span class="note-acts"><button type="button" class="mini" data-kind="task" data-for="${esc(t.id)}">Make it a task</button><button type="button" class="mini" data-archive="${esc(t.id)}">Archive</button></span></div>
     </article>`;
   }
   function renderNotes() {
@@ -285,7 +305,9 @@
       ${rows || '<p class="hint">Nothing archived.</p>'}
     </div>`;
   }
+  let holdRender = false;
   function renderBoard() {
+    if (holdRender) return;
     if (drag && drag.started) { drag.stale = true; return; } // do not pull the tile out from under the finger
     const view = state.prefs.view;
     const box = $('#columns');
@@ -304,6 +326,11 @@
     const finished = live().filter((t) => t.column === 'done').length;
     $('#archive-count').textContent = archived + finished ? archived + finished : '';
     $('#view-btn').classList.toggle('dim', view === 'archive');
+    $('#view-tools').innerHTML = V().tools(view);
+    {
+      [...sel].forEach((id) => { if (!box.querySelector(`.tile[data-id="${CSS.escape(id)}"]`)) sel.delete(id); });
+      paintSel();
+    }
     fillImages(box);
     renderNotesPanel();
   }
@@ -388,6 +415,7 @@
     toast.t = setTimeout(() => { el.hidden = true; }, 2300);
   }
 
+  $('#view-tools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) V().click(b); });
   // Name boxes in Edit desk / Edit rooms save when you leave them or press Enter.
   $('#columns').addEventListener('change', (e) => { if (e.target.matches('.name-in')) V().rename(e.target); });
   $('#columns').addEventListener('keydown', (e) => {
@@ -451,11 +479,85 @@
   const colsBox = $('#columns');
   const tileSib = (el, dir) => { let s = el && el[dir]; while (s && !s.classList.contains('tile')) s = s[dir]; return s; };
 
+  // ---------- Select many (box select like Finder, or Cmd/Shift-click) ----------
+  const sel = new Set();
+  function paintSel() {
+    $$('#columns .tile[data-id]').forEach((t) => t.classList.toggle('selected', sel.has(t.dataset.id)));
+    const n = sel.size;
+    $('#sel-bar').hidden = n < 1;
+    if (n) $('#sel-n').textContent = `${n} selected`;
+  }
+  function clearSel() { if (sel.size) { sel.clear(); paintSel(); } }
+  let lasso = null;
+  function startLasso(e) {
+    const add = e.shiftKey || e.metaKey || e.ctrlKey;
+    lasso = { x: e.clientX, y: e.clientY, pid: e.pointerId, base: add ? new Set(sel) : new Set(), el: null };
+  }
+  window.addEventListener('pointermove', (e) => {
+    if (!lasso || e.pointerId !== lasso.pid) return;
+    const x1 = Math.min(lasso.x, e.clientX), y1 = Math.min(lasso.y, e.clientY), x2 = Math.max(lasso.x, e.clientX), y2 = Math.max(lasso.y, e.clientY);
+    if (!lasso.el) {
+      if (x2 - x1 < 5 && y2 - y1 < 5) return;
+      lasso.el = document.createElement('div');
+      lasso.el.className = 'marquee';
+      document.body.appendChild(lasso.el);
+    }
+    Object.assign(lasso.el.style, { left: x1 + 'px', top: y1 + 'px', width: x2 - x1 + 'px', height: y2 - y1 + 'px' });
+    sel.clear();
+    lasso.base.forEach((id) => sel.add(id));
+    $$('#columns .tile[data-id]').forEach((t) => {
+      const r = t.getBoundingClientRect();
+      if (r.right > x1 && r.left < x2 && r.bottom > y1 && r.top < y2) sel.add(t.dataset.id);
+    });
+    paintSel();
+  });
+  window.addEventListener('pointerup', (e) => {
+    if (!lasso || e.pointerId !== lasso.pid) return;
+    if (lasso.el) lasso.el.remove(); else if (!lasso.base.size) clearSel(); // a plain click on empty space clears
+    lasso = null;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) || $('#main').hidden) return;
+    if (e.key === 'Escape' && sel.size) clearSel();
+    else if ((e.key === 'Backspace' || e.key === 'Delete') && sel.size) { e.preventDefault(); archiveSel(); }
+    else if (e.key === 'a' && (e.metaKey || e.ctrlKey) && state.prefs.board) {
+      e.preventDefault();
+      $$('#columns .tile[data-id]').forEach((t) => sel.add(t.dataset.id));
+      paintSel();
+    }
+  });
+  function archiveSel() {
+    const ids = [...sel];
+    clearSel();
+    ids.forEach((id) => archive(id, true));
+    toast(`Archived ${ids.length}. Restore them in the Archive.`);
+  }
+  $('#sel-bar').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const ids = [...sel];
+    if (b.dataset.sel === 'done') ids.forEach((id) => moveTo(id, 'done'));
+    else if (b.dataset.sel === 'note') ids.forEach((id) => setKind(id, 'note'));
+    else if (b.dataset.sel === 'archive') { archiveSel(); return; }
+    clearSel();
+  });
+
   colsBox.addEventListener('pointerdown', (e) => {
     if (V().roomPointer(e)) return;
-    if (e.button !== 0 || e.target.closest('button')) return;
+    if (e.button !== 0 || e.target.closest('button, input, a')) return;
     const tile = e.target.closest('.tile');
-    if (!tile || tile.closest('.nodrag')) return;
+    // Empty space: start a selection box (mouse only; touch scrolls).
+    if (!tile || !tile.dataset.id) { if (e.pointerType === 'mouse') startLasso(e); return; }
+    if (tile.closest('.nodrag')) return;
+    if (e.pointerType === 'mouse' && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+      const id = tile.dataset.id;
+      if (sel.has(id)) sel.delete(id); else sel.add(id);
+      paintSel();
+      e.preventDefault();
+      return;
+    }
+    // Pressing a card that is not selected drops the old selection.
+    if (!sel.has(tile.dataset.id)) clearSel();
     const d = { free: tile.closest('.freeboard')?.dataset.view || null, tile, id: tile.dataset.id, pid: e.pointerId, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, touch: e.pointerType !== 'mouse', started: false, moved: false };
     if (d.touch) d.timer = setTimeout(() => { if (drag === d) beginDrag(d); }, 350);
     drag = d;
@@ -485,6 +587,8 @@
       // Free views: the card itself moves; there is no column to slot into.
       d.sx = d.tile.offsetLeft; d.sy = d.tile.offsetTop;
       d.tile.classList.add('lifted');
+      d.group = sel.has(d.id) ? $$('#columns .tile.free.selected').filter((t) => t !== d.tile).map((el) => ({ el, sx: el.offsetLeft, sy: el.offsetTop })) : [];
+      d.group.forEach((g) => g.el.classList.add('lifted'));
       document.body.classList.add('dragging-tile');
       if (d.touch && navigator.vibrate) navigator.vibrate(12);
       return;
@@ -497,6 +601,8 @@
     g.classList.remove('justdone');
     g.style.width = r.width + 'px';
     g.setAttribute('aria-hidden', 'true');
+    d.many = sel.has(d.id) ? [...sel].filter((id) => id !== d.id) : [];
+    if (d.many.length) { const n = document.createElement('b'); n.className = 'ghost-n'; n.textContent = '+' + d.many.length; g.appendChild(n); }
     document.body.appendChild(g);
     d.ghost = g;
     d.tile.classList.add('placeholder');
@@ -507,10 +613,23 @@
     d.raf = requestAnimationFrame(loop);
   }
   function placeGhost(d) {
-    if (d.free) { d.tile.style.left = d.sx + d.px - d.x + 'px'; d.tile.style.top = d.sy + d.py - d.y + 'px'; return; }
+    if (d.free) {
+      const dx = d.px - d.x, dy = d.py - d.y;
+      d.tile.style.left = d.sx + dx + 'px'; d.tile.style.top = d.sy + dy + 'px';
+      (d.group || []).forEach((g) => { g.el.style.left = g.sx + dx + 'px'; g.el.style.top = g.sy + dy + 'px'; });
+      return;
+    }
     if (d.ghost) d.ghost.style.transform = `translate(${d.px - d.ox}px, ${d.py - d.oy}px) rotate(${d.moved ? 2 : 0}deg) scale(1.03)`;
   }
+  // Over the open Notes panel? Dropping there turns the card into a note.
+  function overNotes(d) {
+    const on = !!state.prefs.notes && !!document.elementFromPoint(d.px, d.py)?.closest('#notes-panel');
+    $('#notes-panel').classList.toggle('drop', on);
+    d.notes = on;
+    return on;
+  }
   function hoverDrop(d) {
+    if (overNotes(d)) { $$('#columns .drop').forEach((z) => z.classList.toggle('drop', false)); return; }
     if (d.free) {
       const under = document.elementFromPoint(d.px, d.py);
       const zone = under && under.closest('#columns .zone, #columns .room, #columns .core');
@@ -552,13 +671,30 @@
     clearTimeout(d.timer);
     drag = null;
     if (!d.started) return;
+    $('#notes-panel').classList.toggle('drop', false);
+    if (d.notes && !cancelled) { // dropped on the Notes panel
+      cancelAnimationFrame(d.raf);
+      if (d.ghost) d.ghost.remove();
+      d.tile.classList.toggle('placeholder', false);
+      document.body.classList.toggle('dragging-tile', false);
+      const ids = [d.id, ...(d.many || []), ...(d.group || []).map((g) => g.el.dataset.id)];
+      clearSel();
+      ids.forEach((id) => setKind(id, 'note'));
+      toast(ids.length > 1 ? `${ids.length} cards are notes now` : 'Saved as a note');
+      renderBoard();
+      return;
+    }
     if (d.free) {
       d.tile.classList.remove('lifted');
+      (d.group || []).forEach((g) => g.el.classList.toggle('lifted', false));
       document.body.classList.remove('dragging-tile');
       $$('#columns .drop').forEach((z) => z.classList.remove('drop'));
       if (cancelled) { renderBoard(); return; }
       if (d.touch && !d.moved) { renderBoard(); openPicker(d.id, d.px, d.py); return; }
-      V().dropFree(d.free, d.tile);
+      // Drop every lifted card, then draw the board once.
+      holdRender = true;
+      try { [d.tile, ...(d.group || []).map((g) => g.el)].forEach((el) => V().dropFree(d.free, el)); } finally { holdRender = false; }
+      renderBoard();
       return;
     }
     cancelAnimationFrame(d.raf);
@@ -572,11 +708,16 @@
     const col = d.tile.closest('[data-col]')?.dataset.col;
     const prev = tileSib(d.tile, 'previousElementSibling')?.dataset.id;
     const next = tileSib(d.tile, 'nextElementSibling')?.dataset.id;
-    if (!col || (col === d.from.col && prev === d.from.prev && next === d.from.next)) { renderBoard(); return; }
+    if (!col || (col === d.from.col && prev === d.from.prev && next === d.from.next && !(d.many && d.many.length))) { renderBoard(); return; }
     const a = prev ? taskById(prev)?.order : null;
     const b = next ? taskById(next)?.order : null;
     const order = a != null && b != null ? (a + b) / 2 : a != null ? a + 1 : b != null ? b - 1 : 1;
     moveTo(t.id, col, order);
+    // Selected cards come along, right after the dragged one.
+    const many = d.many || [];
+    const step = b != null ? (b - order) / (many.length + 1) : 1;
+    many.forEach((id, i) => moveTo(id, col, order + step * (i + 1)));
+    if (many.length) clearSel();
   }
 
   // Custom tile color: right-click on desktop, hold and let go on phones.
@@ -684,9 +825,64 @@
   }
   $('#toggle-notes').addEventListener('click', () => { state.prefs.notes = !state.prefs.notes; savePrefs(); applyNotesPref(); });
   $('#close-notes').addEventListener('click', () => { state.prefs.notes = false; savePrefs(); applyNotesPref(); });
+  // Note options menu ("..." on a note).
+  const noteMenu = $('#note-menu');
+  function openNoteMenu(id, anchor) {
+    const t = taskById(id);
+    if (!t) return;
+    const c = isHex(t.color) ? t.color : NOTE_C;
+    noteMenu.innerHTML = `<div class="nm-when">${esc(noteWhen(t) || 'Sent from the chat')}</div>
+      <button type="button" role="menuitem" data-nm="copy">Copy text</button>
+      ${t.source_event ? '<button type="button" role="menuitem" data-nm="chat">Show in chat</button>' : ''}
+      <button type="button" role="menuitem" data-nm="task">Make it a task</button>
+      <div class="nm-colors">${SWATCHES.map(([n, col]) => `<button type="button" aria-label="${n}" data-nm-color="${col}" style="background:${col}" class="${c === col ? 'on' : ''}"></button>`).join('')}</div>
+      <button type="button" role="menuitem" data-nm="archive">Archive</button>
+      <button type="button" role="menuitem" class="danger" data-nm="delete">Delete</button>`;
+    noteMenu.dataset.id = id;
+    noteMenu.hidden = false;
+    const r = anchor.getBoundingClientRect();
+    const w = noteMenu.offsetWidth, h = noteMenu.offsetHeight;
+    noteMenu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+    noteMenu.style.top = (r.bottom + 6 + h > window.innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+    noteMenu.querySelector('[data-nm]').focus();
+  }
+  function closeNoteMenu() { noteMenu.hidden = true; }
+  noteMenu.addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const id = noteMenu.dataset.id;
+    const t = taskById(id);
+    if (!t) { closeNoteMenu(); return; }
+    if (b.dataset.nmColor) { api.setColor(id, b.dataset.nmColor === NOTE_C ? null : b.dataset.nmColor); closeNoteMenu(); return; }
+    const act = b.dataset.nm;
+    if (act === 'delete' && !b.dataset.armed) { // ask twice; there is no pop-up in the app window
+      b.dataset.armed = '1'; b.textContent = 'Click again to delete for good';
+      return;
+    }
+    closeNoteMenu();
+    if (act === 'copy') {
+      try { await navigator.clipboard.writeText([t.title, t.body].filter(Boolean).join('\n')); toast('Copied'); } catch { toast('Could not copy'); }
+    } else if (act === 'chat') {
+      if (window.innerWidth <= 860) { state.prefs.notes = false; savePrefs(); applyNotesPref(); }
+      const el = $(`#messages .msg[data-id="${CSS.escape(t.source_event)}"]`);
+      if (el) {
+        el.firstElementChild.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        el.classList.toggle('flash', false); void el.offsetWidth; el.classList.add('flash');
+      } else toast('That message is not loaded');
+    } else if (act === 'task') setKind(id, 'task');
+    else if (act === 'archive') archive(id, true);
+    else if (act === 'delete') {
+      t.archived = true; renderBoard(); // hide it at once
+      api.deleteTask(id).then(() => toast('Note deleted. The chat message stays.')).catch((err) => toast('Could not delete: ' + err));
+    }
+  });
+  document.addEventListener('pointerdown', (e) => { if (!noteMenu.hidden && !noteMenu.contains(e.target) && !e.target.closest('[data-note-menu]')) closeNoteMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !noteMenu.hidden) closeNoteMenu(); });
+
   $('#notes-list').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.dataset.noteMenu) { noteMenu.hidden || noteMenu.dataset.id !== b.dataset.noteMenu ? openNoteMenu(b.dataset.noteMenu, b) : closeNoteMenu(); return; }
     if (b.dataset.archive) archive(b.dataset.archive, true);
     else if (b.dataset.kind) setKind(b.dataset.for, b.dataset.kind);
   });

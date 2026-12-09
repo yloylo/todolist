@@ -20,6 +20,7 @@
       setStyle: (style) => invoke('set_style', { style }),
       setArchived: (id, archived) => invoke('set_archived', { id, archived }),
       setKind: (id, kind) => invoke('set_kind', { id, kind }),
+      deleteTask: (id) => invoke('delete_task', { id }),
       placeTask: (id, view, at, progress, column) => invoke('place_task', { id, view, at, progress, column }),
       setLayout: (view, layout) => invoke('set_layout', { view, layout }),
       on: (name, fn) => listen(name, (e) => fn(e.payload)),
@@ -164,6 +165,7 @@
     setSmart: async () => window.api.status(),
     setArchived: async (tid, on) => { const t = tasks.find((x) => x.id === tid); if (t) { t.archived = on; board(); } },
     setKind: async (tid, kind) => { const t = tasks.find((x) => x.id === tid); if (t) { t.kind = kind; board(); } },
+    deleteTask: async (tid) => { const i = tasks.findIndex((x) => x.id === tid); if (i >= 0) { tasks.splice(i, 1); board(); } },
     placeTask: async (tid, view, at, progress, column) => {
       const t = tasks.find((x) => x.id === tid);
       if (!t) return;

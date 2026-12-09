@@ -130,6 +130,8 @@ Works now:
 - Lite parser: lists, dates, times, priority, "done with…"
 - Board replay, custom tile colors, done animation
 - Pointer-based drag and drop (mouse and touch), reorder in a column
+- Box select cards like Finder (drag on empty board space), or Cmd/Shift-click; drag one to move them all; Esc clears, Delete archives
+- Drag a card onto the open Notes panel to make it a note
 - Drag the edge of the board or notes panel to resize it (double-click the edge to reset)
 - Drags show at once; moves go to Matrix in one batch after 1.5 s of quiet (at most 5 s later)
 - Pick a view from the dropdown next to "Board" (or press V). Views:
@@ -138,9 +140,10 @@ Works now:
   - **House**: rooms are areas. Walk a task out the door to finish it. Edit rooms: move, resize, add, rename, recolor, delete.
   - **Kanban**, **List**, **Agenda** (week strip and days), **Focus** (one task, 25 min timer)
   - Where a task sits and how far along it is (`progress`) sync to all devices. The house plan syncs too.
-- Notes panel: opens on the right with the Notes button, so chat, board and notes can all be open. The AI tells notes from to-dos. Flip one in the reply if it guessed wrong.
+- Notes panel: opens on the right with the Notes button, so chat, board and notes can all be open. Each note shows when it was sent and has a ⋯ menu: copy, show in chat, make it a task, color, archive, delete. The AI tells notes from to-dos. Flip one in the reply if it guessed wrong.
 - Undo done, archive page (finished tasks on top, archived below) (the message stays in the chat), "Archive all" for done
 - Instant send with a "Reading…" state; parsing and sending run at the same time
+- Accent color: presets or any color you pick
 - Title style (tidy titles, emojis, custom AI rules), chat search
 - macOS 26 style app icon (`app/src-tauri/icons/make_icon.py` draws it; `npx @tauri-apps/cli icon` makes every size). For Dark/Tinted/Clear icon styles, build an Icon Composer icon from `icons/composer/` (steps in its README)
 - Matrix login, encrypted Inbox room, text and photo messages, live sync with retry

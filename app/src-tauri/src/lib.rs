@@ -488,6 +488,12 @@ async fn set_archived(app: AppHandle, state: State<'_, AppState>, id: String, ar
     send_op(&app, &state, TaskOp::Update { id, patch }).await
 }
 
+/// Deletes a task or note for good (the chat message stays).
+#[tauri::command]
+async fn delete_task(app: AppHandle, state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    send_op(&app, &state, TaskOp::Delete { id }).await
+}
+
 /// Turns a task into a note, or a note into a task.
 #[tauri::command]
 async fn set_kind(app: AppHandle, state: State<'_, AppState>, id: String, kind: Kind) -> CmdResult<()> {
@@ -617,7 +623,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind, place_task, set_layout])
+        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind, place_task, set_layout, delete_task])
         .build(tauri::generate_context!())
         .expect("error while building To-Do Chat")
         .run(|app, event| {

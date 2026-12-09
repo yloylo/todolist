@@ -489,3 +489,59 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
 .arch-head h3 { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; display: flex; gap: 8px; }
 .arch-head h3 span { color: var(--muted); }
 .arch-kind.done { color: var(--accent); }
+
+/* ---------- No text highlight while dragging on the board ---------- */
+#columns, #notes-list, .board-inner .bar { -webkit-user-select: none; user-select: none; }
+#columns input, #columns textarea { -webkit-user-select: text; user-select: text; }
+
+/* ---------- Box select (like Finder) ---------- */
+.marquee { position: fixed; z-index: 50; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 4px; }
+.tile.selected { box-shadow: 0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 35%, transparent) !important; }
+.sel-bar { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 45; display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; border-radius: 999px; background: #111; border: 1px solid var(--line2); box-shadow: 0 16px 40px #000; white-space: nowrap; font-size: 13px; font-weight: 700; }
+.sel-bar[hidden] { display: none; }
+.sel-hint { font-size: 11px; font-weight: 500; }
+@media (max-width: 1100px) { .sel-hint { display: none; } }
+.ghost-n { position: absolute; top: -10px; right: -10px; min-width: 26px; height: 26px; padding: 0 6px; box-sizing: border-box; border-radius: 13px; background: var(--accent); color: #000; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+
+/* ---------- Drop cards on the Notes panel ---------- */
+#notes-panel .notes-inner { transition: box-shadow .15s, background .15s; }
+#notes-panel.drop .notes-inner { box-shadow: inset 0 0 0 2px #C3B5FF; background: color-mix(in srgb, #C3B5FF 8%, #000); }
+#notes-panel.drop .notes-scroll::before { content: "Drop to save as a note"; display: block; margin: 0 0 12px; padding: 14px; border-radius: 14px; border: 1px dashed #C3B5FF; color: #C3B5FF; font-size: 13px; font-weight: 700; text-align: center; }
+
+/* ---------- Note card: time and "..." menu ---------- */
+.note-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px -6px -2px 0; }
+.note-time { font-size: 11px; font-weight: 600; opacity: .6; }
+.note-more { width: 28px; height: 28px; border-radius: 14px; border: 0; padding: 0; background: rgba(0,0,0,.35); color: var(--fg); display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .15s; }
+.note-more svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.note-card:hover .note-more, .note-card:focus-within .note-more, .note-more[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .note-more { opacity: 1; } }
+.note-menu { position: fixed; z-index: 70; min-width: 210px; padding: 6px; border-radius: 16px; background: #0D0D0D; border: 1px solid var(--line2); box-shadow: 0 24px 60px rgba(0,0,0,.9); display: flex; flex-direction: column; gap: 2px; animation: menuin .14s var(--ease); }
+.note-menu[hidden] { display: none; }
+.note-menu .nm-when { padding: 6px 10px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.note-menu button[data-nm] { text-align: left; padding: 9px 10px; border-radius: 10px; border: 0; background: none; color: var(--fg); font-size: 14px; font-weight: 600; }
+.note-menu button[data-nm]:hover, .note-menu button[data-nm]:focus-visible { background: #1A1A1A; outline: none; }
+.note-menu .danger { color: #FF8A7A !important; }
+.note-menu .danger[data-armed] { background: #FF6B5A !important; color: #000 !important; }
+.nm-colors { display: flex; gap: 6px; padding: 6px 10px; }
+.nm-colors button { width: 22px; height: 22px; border-radius: 11px; border: 2px solid transparent; padding: 0; }
+.nm-colors button.on { border-color: #fff; }
+
+/* ---------- Own accent color ---------- */
+.swatches .own-c { position: relative; width: 44px; height: 44px; border-radius: 22px; border: 2px dashed #555; background: var(--c); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-sizing: border-box; }
+.swatches .own-c.on { border: 3px solid #000; box-shadow: 0 0 0 2px var(--c); }
+.swatches .own-c svg { width: 18px; height: 18px; fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; mix-blend-mode: difference; }
+.swatches .own-c input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; border: 0; padding: 0; }
+
+/* ---------- Edit buttons in the board header ---------- */
+.view-tools { display: inline-flex; align-items: center; gap: 6px; }
+.view-tools:empty { display: none; }
+.view-tools .icon-btn svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- Notes / Board buttons: quiet when off, lit when on ---------- */
+.board-btn, .board-btn[aria-pressed="false"] { border: 1px solid var(--line2); background: transparent; color: #B5B5B5; }
+.board-btn:hover { color: var(--fg); border-color: #444; }
+.board-btn[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 14%, #000); color: var(--accent); }
+.note-card { position: relative; }
+.note-card .note-more { position: absolute; top: 8px; right: 8px; }
+.note-card .title { padding-right: 26px; }
+.note-card .note-time { font-size: 11px; font-weight: 600; opacity: .6; margin-bottom: -4px; }
