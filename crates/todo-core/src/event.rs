@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::task::{Column, Due, ImageRef, Priority, Task, TaskId};
+use crate::task::{Column, Due, ImageRef, Kind, Priority, Task, TaskId};
 
 /// Custom Matrix event type for board changes.
 pub const TASK_EVENT_TYPE: &str = "app.todochat.task";
@@ -38,6 +38,12 @@ pub struct TaskPatch {
     pub color: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
     pub image: Option<Option<ImageRef>>,
+    /// Turn a task into a note, or back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    /// Archive (hide but keep) or restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 impl TaskPatch {

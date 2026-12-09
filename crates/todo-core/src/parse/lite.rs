@@ -10,7 +10,7 @@
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
 
-use super::{Intent, MessageParser, ParseOutput, TaskDraft};
+use super::{Intent, MessageParser, NoteDraft, ParseOutput, TaskDraft};
 use crate::task::{Due, Priority};
 
 #[derive(Debug, Clone, Default)]
@@ -39,9 +39,72 @@ const URGENT: &[&str] = &["urgent", "urgently", "asap", "important", "critical",
 const URGENT_LEAD: &[&str] = &["its", "it's", "it", "is", "very", "super", "really", "this", "so"];
 const DATE_LEAD: &[&str] = &["by", "on", "at", "until", "before", "due", "for", "this", "around", "@"];
 
+/// Starts that make a message a note.
+const NOTE_PREFIX: &[&str] = &[
+    "note to self:", "note to self", "note:", "notes:", "note -", "idea:", "thought:", "journal:", "diary:", "fyi:", "fyi",
+    "remember that", "for later:", "📝", "💡",
+];
+/// Starts that make a message a task, even if it reads like a note.
+const TASK_PREFIX: &[&str] = &["todo:", "to do:", "to-do:", "task:", "remind me to", "☐", "[ ]"];
+/// First words that read like an order to yourself (so a task).
+const ACTION_VERBS: &[&str] = &[
+    "buy", "get", "call", "text", "email", "mail", "fix", "clean", "wash", "book", "pay", "send", "write", "pick", "check",
+    "finish", "do", "go", "take", "read", "order", "cancel", "schedule", "plan", "water", "make", "cook", "bring", "return",
+    "renew", "submit", "ask", "tell", "reply", "print", "sign", "pack", "move", "sell", "start", "try", "learn", "install",
+    "update", "review", "prepare", "visit", "meet", "walk", "feed", "charge", "post", "upload", "need", "remember",
+];
+
+/// Decides if a whole message is a note rather than to-dos.
+/// Returns the note text (without a "note:" start) when it is.
+pub fn note_text(text: &str) -> Option<String> {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    if TASK_PREFIX.iter().any(|p| lower.starts_with(p)) {
+        return None;
+    }
+    for p in NOTE_PREFIX {
+        if let Some(rest) = lower.strip_prefix(p) {
+            if rest.is_empty() || rest.starts_with([' ', ':', '-']) || p.ends_with(':') || !p.is_ascii() {
+                let rest = t[t.len() - rest.len()..].trim_start_matches([' ', ':', '-']).trim();
+                return (!rest.is_empty()).then(|| rest.to_string());
+            }
+        }
+    }
+    // A link on its own: keep it.
+    if (lower.starts_with("http://") || lower.starts_with("https://")) && !t.contains(char::is_whitespace) {
+        return Some(t.to_string());
+    }
+    let first = lower.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric());
+    if ACTION_VERBS.contains(&first) {
+        return None;
+    }
+    let words = t.split_whitespace().count();
+    // A fact: "the wifi password is hunter2", "Sam's size is M".
+    let status = ["done", "finished", "complete", "completed", "started", "urgent", "due"]
+        .iter()
+        .any(|w| lower.trim_end_matches(['.', '!']).ends_with(w) || lower.contains(&format!(" is {w} ")));
+    let fact = !status && [" is ", " are ", " was ", " were ", " = "].iter().any(|w| lower.contains(w)) && t.lines().count() == 1;
+    // A long thought: several sentences or many lines.
+    let sentences = t.matches(['.', '!']).count();
+    let lines = t.lines().filter(|l| !l.trim().is_empty()).count();
+    let long = words >= 25 || (words >= 12 && sentences >= 2) || (lines >= 4 && words >= 20);
+    if (fact && !t.ends_with('?')) || long {
+        return Some(t.to_string());
+    }
+    None
+}
+
 impl MessageParser for LiteParser {
     fn parse(&self, text: &str, now: NaiveDateTime) -> ParseOutput {
         let mut out = ParseOutput::default();
+        if let Some(note) = note_text(text) {
+            out.intents.push(Intent::Note(NoteDraft::from_text(&note)));
+            return out;
+        }
+        let text = TASK_PREFIX.iter().fold(text.trim().to_string(), |t, p| match t.to_lowercase().strip_prefix(p) {
+            Some(rest) if *p != "remind me to" => t[t.len() - rest.len()..].trim().to_string(),
+            _ => t,
+        });
         for line in text.lines() {
             let line = line.trim().trim_start_matches(['-', '*', '•']).trim();
             if line.is_empty() {
@@ -531,6 +594,26 @@ mod tests {
         assert_eq!(o.intents, vec![Intent::Complete { query: "tax form".into() }]);
         let o = LiteParser.parse("started on the project brief", now());
         assert_eq!(o.intents, vec![Intent::Start { query: "project brief".into() }]);
+    }
+
+    #[test]
+    fn notes_vs_tasks() {
+        let p = LiteParser;
+        let kinds = |m: &str| p.parse(m, now()).intents.iter().map(|i| matches!(i, Intent::Note(_))).collect::<Vec<_>>();
+        assert_eq!(kinds("note: wifi password is hunter2"), [true]);
+        assert_eq!(kinds("the parking spot is B12"), [true]);
+        assert_eq!(kinds("https://example.com/recipe"), [true]);
+        assert_eq!(kinds("idea: a garden on the balcony"), [true]);
+        assert_eq!(kinds("buy eggs tomorrow"), [false]);
+        assert!(!kinds("fix the bike, the brake is loose").contains(&true));
+        assert_eq!(kinds("todo: the car is dirty"), [false]);
+        match &p.parse("note: Sam likes blue tulips. Her birthday is in May.", now()).intents[0] {
+            Intent::Note(n) => {
+                assert_eq!(n.title, "Sam likes blue tulips");
+                assert!(n.body.ends_with("in May."));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

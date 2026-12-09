@@ -82,7 +82,7 @@ impl<B: Backend> Server<B> {
                 let tasks = self.backend.tasks().await?;
                 let list: Vec<Value> = tasks
                     .iter()
-                    .filter(|t| column.is_none_or(|c| t.column == c))
+                    .filter(|t| !t.archived && t.kind.is_task() && column.is_none_or(|c| t.column == c))
                     .map(task_json)
                     .collect();
                 Ok(serde_json::to_string_pretty(&json!({ "tasks": list }))?)

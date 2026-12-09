@@ -5,12 +5,16 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use todo_core::{Applied, Board, Column, Due, ImageRef, Priority, TaskEventContent, TaskOp};
+use todo_core::{Applied, Board, Column, Due, ImageRef, Kind, Priority, TaskEventContent, TaskOp};
 
 use crate::{InboxEvent, MessageEvent, TaskEvent};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReplyTask {
+    /// The task id, so the UI can turn it into a note (or back).
+    pub id: String,
+    /// Task or note, as it was made. The UI checks the board for the current kind.
+    pub kind: Kind,
     pub title: String,
     pub due: Option<Due>,
     pub priority: Priority,
@@ -133,6 +137,8 @@ impl Timeline {
             (TaskOp::Create { task }, Applied::Created(_)) => {
                 if let Some(m) = self.reply_for(task.source_event.as_ref()) {
                     m.reply.get_or_insert_with(Reply::default).added.push(ReplyTask {
+                        id: task.id.clone(),
+                        kind: task.kind,
                         title: task.title.clone(),
                         due: task.due,
                         priority: task.priority,

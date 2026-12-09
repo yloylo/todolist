@@ -87,7 +87,13 @@
             <button type="button" data-view="list" aria-pressed="false">
               <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="6" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="5" cy="18" r="1.5"/><path d="M10 6h10M10 12h10M10 18h10"/></svg>List
             </button>
+            <button type="button" data-view="notes" aria-pressed="false">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Notes
+            </button>
           </div>
+          <button type="button" id="open-archive" class="icon-btn small" aria-pressed="false" aria-label="Archive" title="Archive">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M10 13h4"/></svg><span id="archive-count" class="badge"></span>
+          </button>
           <span id="task-count" class="muted"></span>
           <button type="button" id="close-board" class="icon-btn close-board" aria-label="Close board">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -194,6 +200,9 @@
           <p><b>Move a task.</b> Drag the card to another column. On a phone, hold the card, then drag.</p>
           <p><b>Change a color.</b> Right-click a card. On a phone, hold the card and let go.</p>
           <p><b>Kanban or list.</b> Switch the view at the top of the board.</p>
+          <p><b>Oops, not done?</b> Tap the green check on a done card to bring it back.</p>
+          <p><b>Archive.</b> Right-click (or hold) a card › Archive. It leaves the board but stays in the chat. The box icon shows the archive.</p>
+          <p><b>Notes.</b> Start with "note:" or "idea:", or send a fact or a link. It goes to Notes, not the board. Wrong guess? Tap "Note?" or "To-do?" under your message.</p>
           <p><b>Search.</b> Press Ctrl+F (Cmd+F on Mac) or the magnifier.</p>
         </div>
       </div>

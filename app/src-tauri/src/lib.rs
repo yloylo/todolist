@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
-use todo_core::{plan, Column, ImageRef, LiteParser, MessageParser, Origin, ParseOutput, PlanContext, PlanNote, Style, Task, TaskOp, TaskPatch};
+use todo_core::{plan, Column, ImageRef, Kind, LiteParser, MessageParser, Origin, ParseOutput, PlanContext, PlanNote, Style, Task, TaskOp, TaskPatch};
 use todo_sync::{Change, ChatMessage, Inbox, InboxEvent, MessageEvent, Timeline};
 
 type Parser = Arc<dyn MessageParser + Send + Sync>;
@@ -345,6 +345,20 @@ async fn set_color(app: AppHandle, state: State<'_, AppState>, id: String, color
     send_op(&app, &state, TaskOp::Update { id, patch }).await
 }
 
+/// Archive (hide but keep) or restore a task or note.
+#[tauri::command]
+async fn set_archived(app: AppHandle, state: State<'_, AppState>, id: String, archived: bool) -> CmdResult<()> {
+    let patch = TaskPatch { archived: Some(archived), ..Default::default() };
+    send_op(&app, &state, TaskOp::Update { id, patch }).await
+}
+
+/// Turns a task into a note, or a note into a task.
+#[tauri::command]
+async fn set_kind(app: AppHandle, state: State<'_, AppState>, id: String, kind: Kind) -> CmdResult<()> {
+    let patch = TaskPatch { kind: Some(kind), ..Default::default() };
+    send_op(&app, &state, TaskOp::Update { id, patch }).await
+}
+
 /// Downloads (and decrypts) an image and returns it as a data URL.
 #[tauri::command]
 async fn image(state: State<'_, AppState>, mxc: String) -> CmdResult<String> {
@@ -433,7 +447,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style])
+        .invoke_handler(tauri::generate_handler![status, login, logout, load, send_text, send_image, move_task, set_color, image, set_smart, set_style, set_archived, set_kind])
         .run(tauri::generate_context!())
         .expect("error while running To-Do Chat");
 }

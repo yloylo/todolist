@@ -8,7 +8,7 @@
 mod lite;
 mod style;
 
-pub use lite::{categorize, LiteParser};
+pub use lite::{categorize, note_text, LiteParser};
 pub use style::{apply_style, emoji_for, tidy_title, Style};
 
 use chrono::NaiveDateTime;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
 use crate::event::TaskOp;
-use crate::task::{Column, Due, ImageRef, Origin, Priority, Task};
+use crate::task::{Column, Due, ImageRef, Kind, Origin, Priority, Task};
 
 /// A task the parser wants to add.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,11 +30,40 @@ pub struct TaskDraft {
     pub tags: Vec<String>,
 }
 
+/// A note to keep: something you sent yourself that is not a to-do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteDraft {
+    /// Short title: the first sentence, cut to 60 characters.
+    pub title: String,
+    /// The full text.
+    pub body: String,
+}
+
+impl NoteDraft {
+    pub fn from_text(text: &str) -> Self {
+        let body = text.trim().to_string();
+        let first = body.lines().next().unwrap_or("").trim();
+        let end = first.find(". ").map(|i| i + 1).unwrap_or(first.len());
+        let mut title: String = first[..end].trim().trim_end_matches('.').to_string();
+        if title.chars().count() > 60 {
+            title = title.chars().take(57).collect::<String>().trim_end().to_string() + "…";
+        }
+        let mut c = title.chars();
+        let title = match c.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            None => "Note".into(),
+        };
+        NoteDraft { title, body }
+    }
+}
+
 /// What a message asks for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "intent", rename_all = "snake_case")]
 pub enum Intent {
     Add(TaskDraft),
+    /// "note: the wifi password is …"
+    Note(NoteDraft),
     /// "done with the tax form"
     Complete { query: String },
     /// "started on the brief"
@@ -95,6 +124,18 @@ pub fn plan(board: &Board, out: &ParseOutput, ctx: &PlanContext) -> Plan {
                 t.priority = d.priority;
                 t.due = d.due;
                 t.tags = d.tags.clone();
+                t.origin = ctx.origin.clone();
+                t.source_event = ctx.source_event.clone();
+                t.image = ctx.image.clone();
+                t.order = order;
+                order += 1.0;
+                plan.ops.push(TaskOp::Create { task: t });
+            }
+            Intent::Note(n) => {
+                let mut t = Task::new(n.title.clone());
+                t.kind = Kind::Note;
+                let same = n.body.trim().trim_end_matches('.').eq_ignore_ascii_case(n.title.trim_end_matches('…'));
+                t.body = (!same).then(|| n.body.clone());
                 t.origin = ctx.origin.clone();
                 t.source_event = ctx.source_event.clone();
                 t.image = ctx.image.clone();

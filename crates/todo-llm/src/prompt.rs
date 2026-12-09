@@ -1,8 +1,8 @@
 //! The prompt for the model and the checks on what it answers.
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::Deserialize;
-use todo_core::{Due, Intent, ParseOutput, Priority, Style, TaskDraft};
+use todo_core::{Due, Intent, NoteDraft, ParseOutput, Priority, Style, TaskDraft};
 
 use crate::LlmError;
 
@@ -33,14 +33,20 @@ pub fn build_prompt_styled(message: &str, now: NaiveDateTime, style: &Style) -> 
     let msg = message.replace('\n', " / ");
     format!(
         r#"You turn chat messages into to-do JSON. Today is {today}.
-Output only JSON: {{"tasks":[{{"title":str,"priority":"low"|"medium"|"high","due_date":"YYYY-MM-DD"|null,"due_time":"HH:MM"|null,"tags":[str]}}],"done":[str],"started":[str]}}
-"done" lists tasks the user finished. "started" lists tasks the user began. Small talk gives empty lists.
+Output only JSON: {{"tasks":[{{"title":str,"priority":"low"|"medium"|"high","due_date":"YYYY-MM-DD"|null,"due_time":"HH:MM"|null,"tags":[str]}}],"done":[str],"started":[str],"notes":[str]}}
+"done" lists tasks the user finished. "started" lists tasks the user began. "notes" keeps facts, ideas, links and thoughts that are not things to do (copy the text). Small talk gives empty lists.
 {rules}
 Message: buy oat milk and eggs tomorrow
 JSON: {{"tasks":[{{"title":"Buy oat milk","priority":"medium","due_date":"{tomorrow}","due_time":null,"tags":["errands"]}},{{"title":"Buy eggs","priority":"medium","due_date":"{tomorrow}","due_time":null,"tags":["errands"]}}],"done":[],"started":[]}}
 
 Message: finally finished the tax form
-JSON: {{"tasks":[],"done":["tax form"],"started":[]}}
+JSON: {{"tasks":[],"done":["tax form"],"started":[],"notes":[]}}
+
+Message: the wifi password at mom's is sunflower42
+JSON: {{"tasks":[],"done":[],"started":[],"notes":["The wifi password at mom's is sunflower42"]}}
+
+Message: clean the car on monday
+JSON: {{"tasks":[{{"title":"Clean the car","priority":"medium","due_date":"{monday}","due_time":null,"tags":["home"]}}],"done":[],"started":[],"notes":[]}}
 
 Message: thanks!
 JSON: {{"tasks":[],"done":[],"started":[]}}
@@ -48,6 +54,12 @@ JSON: {{"tasks":[],"done":[],"started":[]}}
 Message: {msg}
 JSON: "#,
         tomorrow = (now.date() + chrono::Duration::days(1)).format("%Y-%m-%d"),
+        monday = {
+            let d = now.date();
+            let ahead = (7 - d.weekday().num_days_from_monday()) % 7;
+            d + chrono::Duration::days(if ahead == 0 { 7 } else { ahead as i64 })
+        }
+        .format("%Y-%m-%d"),
     )
 }
 
@@ -59,6 +71,8 @@ struct ModelOut {
     done: Vec<String>,
     #[serde(default)]
     started: Vec<String>,
+    #[serde(default)]
+    notes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +134,7 @@ pub fn parse_model_json(raw: &str, now: NaiveDateTime) -> Result<ParseOutput, Ll
     }
     intents.extend(out.done.into_iter().filter(|q| !q.trim().is_empty()).map(|query| Intent::Complete { query }));
     intents.extend(out.started.into_iter().filter(|q| !q.trim().is_empty()).map(|query| Intent::Start { query }));
+    intents.extend(out.notes.iter().filter(|n| !n.trim().is_empty()).map(|n| Intent::Note(NoteDraft::from_text(n))));
     Ok(ParseOutput { intents })
 }
 

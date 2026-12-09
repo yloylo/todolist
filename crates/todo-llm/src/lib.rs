@@ -35,7 +35,7 @@ pub struct LlmParser<L: EngineLoader> {
 
 impl<L: EngineLoader> LlmParser<L> {
     pub fn new(model: LazyModel<L>) -> Self {
-        LlmParser { model, lite: LiteParser, max_tokens: 256 }
+        LlmParser { model, lite: LiteParser, max_tokens: 384 }
     }
 
     pub fn model(&self) -> &LazyModel<L> {

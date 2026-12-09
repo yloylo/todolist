@@ -92,9 +92,18 @@
     const r = m.reply;
     let out = '';
     if (r && r.added && r.added.length) {
-      const high = r.added.some((a) => a.priority === 'high');
-      const head = `Added ${r.added.length} task${r.added.length > 1 ? 's' : ''} to To Do${high ? ' · High priority' : ''}`;
-      out += `<div class="reply"><span class="head">${head}</span>${r.added.map((a) => `<span class="item"><span>${hl(a.title)}</span><span>${esc(dueLabel(a.due))}</span></span>`).join('')}</div>`;
+      const now = (a) => taskById(a.id) || a;
+      const tasks = r.added.filter((a) => now(a).kind !== 'note');
+      const notes = r.added.filter((a) => now(a).kind === 'note');
+      const gone = (a) => (now(a).archived ? ' archived' : '');
+      if (tasks.length) {
+        const high = tasks.some((a) => a.priority === 'high');
+        const head = `Added ${tasks.length} task${tasks.length > 1 ? 's' : ''} to To Do${high ? ' · High priority' : ''}`;
+        out += `<div class="reply"><span class="head">${head}</span>${tasks.map((a) => `<span class="item${gone(a)}"><span>${hl(now(a).title)}</span><span>${esc(dueLabel(a.due))}${a.id ? `<button type="button" class="flip" data-kind="note" data-for="${esc(a.id)}" title="This was a note, not a to-do">Note?</button>` : ''}</span></span>`).join('')}</div>`;
+      }
+      if (notes.length) {
+        out += `<div class="reply note-reply"><span class="head">Saved ${notes.length > 1 ? notes.length + ' notes' : 'a note'}</span>${notes.map((a) => `<span class="item${gone(a)}"><span>${hl(now(a).title)}</span><span>${a.id ? `<button type="button" class="flip" data-kind="task" data-for="${esc(a.id)}" title="This was a to-do">To-do?</button>` : ''}</span></span>`).join('')}</div>`;
+      }
     }
     ((r && r.moved) || []).forEach((x) => {
       const col = COLS.find((c) => c[0] === x.column)?.[1] || x.column;
@@ -181,7 +190,9 @@
 
   // ---------- Board ----------
   let justDone = null;
-  const byCol = (col) => state.tasks.filter((t) => t.column === col).sort((a, b) => (a.order || 0) - (b.order || 0));
+  const isNote = (t) => t.kind === 'note';
+  const live = () => state.tasks.filter((t) => !t.archived && !isNote(t));
+  const byCol = (col) => live().filter((t) => t.column === col).sort((a, b) => (a.order || 0) - (b.order || 0));
   function tileParts(t) {
     const done = t.column === 'done';
     const c = isHex(t.color) ? t.color : PRIO[t.priority] || PRIO.low;
@@ -190,7 +201,7 @@
     const agent = t.origin && t.origin.kind === 'agent';
     const cls = `tile${done ? ' done' : ''}${agent ? ' agent' : ''}${t.id === justDone ? ' justdone' : ''}`;
     const check = done
-      ? `<span class="done-mark" role="img" aria-label="Done">${CHECK}</span>`
+      ? `<button type="button" class="done-mark" aria-label="Mark ${esc(t.title)} not done" title="Not done yet" data-undo="${esc(t.id)}">${CHECK}</button>`
       : `<button type="button" class="check" aria-label="Mark ${esc(t.title)} done" data-done="${esc(t.id)}"></button>`;
     return { c, prio, sub, cls, check };
   }
@@ -214,7 +225,8 @@
   function renderKanban() {
     return COLS.map(([key, label]) => {
       const list = byCol(key);
-      return `<div class="col" data-col="${key}"><h3>${label} · ${list.length}</h3>${list.map(tileHtml).join('')}</div>`;
+      const clear = key === 'done' && list.length ? '<button type="button" class="mini" data-archive-done>Archive all</button>' : '';
+      return `<div class="col" data-col="${key}"><h3>${label} · ${list.length}${clear}</h3>${list.map(tileHtml).join('')}</div>`;
     }).join('');
   }
   function renderList() {
@@ -230,24 +242,60 @@
       return `<section class="list-sec${closed ? ' closed' : ''}" data-col="${key}"><h3>${head}</h3><div class="rows">${rows}</div></section>`;
     }).join('') + '</div>';
   }
+  const NOTE_C = '#C3B5FF';
+  function noteDate(t) {
+    const m = t.source_event && state.messages.find((x) => x.id === t.source_event);
+    return m ? new Date(m.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+  }
+  function noteHtml(t) {
+    const c = isHex(t.color) ? t.color : NOTE_C;
+    const body = t.body && t.body.trim().replace(/\.$/, '').toLowerCase() !== t.title.toLowerCase() ? `<p class="note-body">${esc(t.body)}</p>` : '';
+    const link = /^https?:\/\/\S+$/.test(t.body || t.title) ? `<a class="note-link" href="${esc(t.body || t.title)}" target="_blank" rel="noopener">Open link</a>` : '';
+    return `<article class="tile note-card" style="--c:${c}" data-id="${esc(t.id)}">
+      ${t.image ? `<img alt="Photo for ${esc(t.title)}" data-mxc="${esc(t.image.mxc)}" draggable="false">` : ''}
+      <span class="title">${esc(t.title)}</span>${body}${link}
+      <div class="note-foot"><span class="sub">${esc(noteDate(t))}</span>
+        <span class="note-acts"><button type="button" class="mini" data-kind="task" data-for="${esc(t.id)}">Make it a task</button><button type="button" class="mini" data-archive="${esc(t.id)}">Archive</button></span></div>
+    </article>`;
+  }
+  function renderNotes() {
+    const notes = state.tasks.filter((t) => isNote(t) && !t.archived).reverse();
+    if (!notes.length) return '<p class="hint wide">No notes yet. Send yourself something like "note: the wifi password is sunflower42", an idea, or a link.</p>';
+    return `<div class="notes">${notes.map(noteHtml).join('')}</div>`;
+  }
+  function renderArchive() {
+    const items = state.tasks.filter((t) => t.archived);
+    const rows = items.map((t) => `<div class="arch-row"><span class="arch-kind">${isNote(t) ? 'Note' : t.column === 'done' ? 'Done' : 'Task'}</span><span class="arch-title">${esc(t.title)}</span><button type="button" class="mini" data-restore="${esc(t.id)}">Restore</button></div>`).join('');
+    return `<div class="list"><p class="muted small-note">Archived items are hidden from the board and notes. They stay in your chat. Restore puts them back.</p>${rows || '<p class="hint">Nothing archived.</p>'}</div>`;
+  }
   function renderBoard() {
     if (drag && drag.started) { drag.stale = true; return; } // do not pull the tile out from under the finger
-    const list = state.prefs.view === 'list';
+    const view = state.prefs.view;
     const box = $('#columns');
-    box.classList.toggle('list-mode', list);
-    box.innerHTML = list ? renderList() : renderKanban();
+    box.classList.toggle('list-mode', view !== 'kanban');
+    box.innerHTML = view === 'list' ? renderList() : view === 'notes' ? renderNotes() : view === 'archive' ? renderArchive() : renderKanban();
     justDone = null; // the pop plays once
-    const open = state.tasks.filter((t) => t.column !== 'done').length;
-    $('#task-count').textContent = `${open} open · ${state.tasks.length - open} done`;
+    const items = live();
+    const open = items.filter((t) => t.column !== 'done').length;
+    const notes = state.tasks.filter((t) => isNote(t) && !t.archived).length;
+    $('#task-count').textContent = view === 'notes' ? `${notes} note${notes === 1 ? '' : 's'}` : `${open} open · ${items.length - open} done`;
+    const archived = state.tasks.filter((t) => t.archived).length;
+    $('#open-archive').setAttribute('aria-pressed', String(view === 'archive'));
+    $('#archive-count').textContent = archived ? archived : '';
+    $('#views').classList.toggle('dim', view === 'archive');
     fillImages(box);
   }
   function applyView() {
     $$('#views button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.prefs.view)));
     renderBoard();
   }
+  $('#open-archive').addEventListener('click', () => {
+    state.prefs.view = state.prefs.view === 'archive' ? (state.prefs.lastView || 'kanban') : 'archive';
+    savePrefs(); applyView();
+  });
   $('#views').addEventListener('click', (e) => {
     const v = e.target.closest('button')?.dataset.view;
-    if (v) { state.prefs.view = v; savePrefs(); applyView(); }
+    if (v) { state.prefs.view = v; state.prefs.lastView = v; savePrefs(); applyView(); }
   });
 
   function celebrate(title) {
@@ -284,9 +332,35 @@
 
   $('#columns').addEventListener('click', (e) => {
     if (e.target.closest('[data-fold]')) { state.prefs.showDone = !state.prefs.showDone; savePrefs(); renderBoard(); return; }
-    const id = e.target.closest('[data-done]')?.dataset.done;
-    if (id) moveTo(id, 'done');
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.done) moveTo(b.dataset.done, 'done');
+    else if (b.dataset.undo) moveTo(b.dataset.undo, 'todo');
+    else if (b.dataset.archive) archive(b.dataset.archive, true);
+    else if (b.dataset.restore) archive(b.dataset.restore, false);
+    else if (b.dataset.kind) setKind(b.dataset.for, b.dataset.kind);
+    else if ('archiveDone' in b.dataset) byCol('done').forEach((t) => archive(t.id, true));
   });
+
+  /** Archive hides an item but keeps it (the chat still shows the message). */
+  function archive(id, on) {
+    const t = taskById(id);
+    if (!t) return;
+    t.archived = on;
+    renderBoard();
+    renderMessages();
+    if (on) toast(`Archived "${t.title}"`);
+    api.setArchived(id, on).catch((err) => toast('Could not archive: ' + err));
+  }
+  function setKind(id, kind) {
+    const t = taskById(id);
+    if (!t) return;
+    t.kind = kind;
+    renderBoard();
+    renderMessages();
+    toast(kind === 'note' ? `"${t.title}" is now a note` : `"${t.title}" is now a task`);
+    api.setKind(id, kind).catch((err) => toast('Could not change: ' + err));
+  }
 
   /** Moves a task on screen now, then tells the backend. */
   function moveTo(id, column, order) {
@@ -397,7 +471,7 @@
     $$('#columns [data-col].drop').forEach((z) => z.classList.remove('drop'));
     const t = taskById(d.id);
     if (cancelled || !t) { renderBoard(); return; }
-    if (d.touch && !d.moved) { renderBoard(); if (t.column !== 'done') openPicker(t.id, d.px, d.py); return; }
+    if (d.touch && !d.moved) { renderBoard(); openPicker(t.id, d.px, d.py); return; }
     const col = d.tile.closest('[data-col]')?.dataset.col;
     const prev = tileSib(d.tile, 'previousElementSibling')?.dataset.id;
     const next = tileSib(d.tile, 'nextElementSibling')?.dataset.id;
@@ -413,9 +487,13 @@
   function openPicker(id, x, y) {
     const t = taskById(id);
     if (!t) return;
-    picker.innerHTML = '<span>Tile color</span>' +
+    picker.innerHTML = '<div class="pick-row"><span>Color</span>' +
       SWATCHES.map(([n, c]) => `<button type="button" aria-label="${n}" data-c="${c}" style="background:${c}" class="${t.color === c ? 'on' : ''}"></button>`).join('') +
-      '<button type="button" class="reset" data-c="">Priority</button>';
+      `<button type="button" class="reset" data-c="">${isNote(t) ? 'Default' : 'Priority'}</button></div>` +
+      '<div class="pick-row acts">' +
+      (t.column === 'done' && !isNote(t) ? '<button type="button" class="act" data-act="undo">Not done</button>' : '') +
+      `<button type="button" class="act" data-act="${isNote(t) ? 'task' : 'note'}">${isNote(t) ? 'Make it a task' : 'Make it a note'}</button>` +
+      '<button type="button" class="act" data-act="archive">Archive</button></div>';
     picker.dataset.id = t.id;
     picker.hidden = false;
     const w = picker.offsetWidth, h = picker.offsetHeight;
@@ -427,14 +505,19 @@
     const tile = e.target.closest('.tile');
     if (!tile) return;
     e.preventDefault(); // on phones the picker opens on release instead
-    if (drag || e.pointerType === 'touch' || tile.classList.contains('done')) return;
+    if (drag || e.pointerType === 'touch') return;
     openPicker(tile.dataset.id, e.clientX, e.clientY);
   });
   picker.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    api.setColor(picker.dataset.id, b.dataset.c || null);
+    const id = picker.dataset.id;
     picker.hidden = true;
+    const act = b.dataset.act;
+    if (act === 'undo') moveTo(id, 'todo');
+    else if (act === 'archive') archive(id, true);
+    else if (act === 'note' || act === 'task') setKind(id, act);
+    else api.setColor(id, b.dataset.c || null);
   });
   document.addEventListener('pointerdown', (e) => { if (!picker.hidden && !picker.contains(e.target)) picker.hidden = true; });
 
@@ -537,6 +620,8 @@
     sendNow(text);
   });
   $('#messages').addEventListener('click', (e) => {
+    const flip = e.target.closest('[data-kind]');
+    if (flip) { setKind(flip.dataset.for, flip.dataset.kind); return; }
     const id = e.target.closest('[data-retry]')?.dataset.retry;
     const m = id && state.messages.find((x) => x.id === id);
     if (m) sendNow(m.body, null, m);

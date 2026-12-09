@@ -19,13 +19,15 @@ use crate::{Engine, EngineLoader, LlmError};
 
 /// GBNF grammar for the JSON the prompt asks for.
 pub const TODO_GRAMMAR: &str = r#"
-root  ::= "{" ws "\"tasks\"" ws ":" ws tasks ws "," ws "\"done\"" ws ":" ws strs ws "," ws "\"started\"" ws ":" ws strs ws "}"
+root  ::= "{" ws "\"tasks\"" ws ":" ws tasks ws "," ws "\"done\"" ws ":" ws strs ws "," ws "\"started\"" ws ":" ws strs ws "," ws "\"notes\"" ws ":" ws notes ws "}"
 tasks ::= "[" ws ( task ( ws "," ws task ){0,9} )? ws "]"
 task  ::= "{" ws "\"title\"" ws ":" ws str ws "," ws "\"priority\"" ws ":" ws prio ws "," ws "\"due_date\"" ws ":" ws ( date | "null" ) ws "," ws "\"due_time\"" ws ":" ws ( time | "null" ) ws "," ws "\"tags\"" ws ":" ws strs ws "}"
 prio  ::= "\"low\"" | "\"medium\"" | "\"high\""
 date  ::= "\"" [0-9] [0-9] [0-9] [0-9] "-" [0-9] [0-9] "-" [0-9] [0-9] "\""
 time  ::= "\"" [0-9] [0-9] ":" [0-9] [0-9] "\""
 strs  ::= "[" ws ( str ( ws "," ws str ){0,9} )? ws "]"
+notes ::= "[" ws ( long ( ws "," ws long ){0,4} )? ws "]"
+long  ::= "\"" ( [^"\\\x7F\x00-\x1F] | "\\" ["\\/bfnrt] ){0,500} "\""
 str   ::= "\"" ( [^"\\\x7F\x00-\x1F] | "\\" ["\\/bfnrt] ){0,120} "\""
 ws    ::= [ \t\n]{0,2}
 "#;

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::event::{TaskEventContent, TaskOp};
 use crate::matching::best_match;
-use crate::task::{is_hex_color, Column, Task, TaskId};
+use crate::task::{is_hex_color, Column, Kind, Task, TaskId};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Board {
@@ -80,6 +80,12 @@ impl Board {
                 if let Some(image) = &patch.image {
                     t.image = image.clone();
                 }
+                if let Some(kind) = patch.kind {
+                    t.kind = kind;
+                }
+                if let Some(archived) = patch.archived {
+                    t.archived = archived;
+                }
                 Applied::Updated(id.clone())
             }
             TaskOp::Move { id, column, order, .. } => {
@@ -123,7 +129,7 @@ impl Board {
 
     /// Finds the open task (not Done) that best matches a phrase like "the tax form".
     pub fn find_open(&self, query: &str) -> Option<&Task> {
-        let open: Vec<&Task> = self.tasks.values().filter(|t| t.column != Column::Done).collect();
+        let open: Vec<&Task> = self.tasks.values().filter(|t| t.column != Column::Done && !t.archived && t.kind == Kind::Task).collect();
         best_match(query, &open)
     }
 

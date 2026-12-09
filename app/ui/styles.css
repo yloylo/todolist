@@ -245,3 +245,55 @@ mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: in
   .legend { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bar { padding-left: 16px; padding-right: 16px; }
 }
+
+/* Undo done: the green check is a button */
+button.done-mark { border: 0; padding: 0; cursor: pointer; transition: transform .15s, background .15s; }
+button.done-mark:hover { transform: scale(1.1); background: #fff; }
+button.done-mark:hover svg { display: none; }
+button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 800; color: #000; }
+
+/* Small text buttons */
+.mini { height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--line2); background: #000; color: #CFCFCF; font-size: 11px; font-weight: 700; letter-spacing: 0; text-transform: none; white-space: nowrap; }
+.mini:hover { border-color: var(--accent); color: var(--fg); }
+.col h3 { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.col h3 .mini { height: 22px; padding: 0 8px; font-size: 10px; }
+
+/* Archive button + badge */
+.icon-btn.small { width: 38px; height: 38px; position: relative; }
+#open-archive[aria-pressed="true"] { background: #222; border-color: #333; }
+.badge:empty { display: none; }
+.badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #333; color: var(--fg); font-size: 10px; font-weight: 800; display: flex; align-items: center; justify-content: center; box-sizing: border-box; }
+.seg.dim button[aria-pressed="true"] { background: transparent; color: var(--muted); }
+.arch-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.arch-kind { font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); width: 38px; }
+.arch-title { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.small-note { font-size: 13px; line-height: 1.5; }
+
+/* Notes */
+.notes { columns: 2 220px; column-gap: 12px; max-width: 760px; margin: 0 auto; padding-bottom: 60px; }
+.note-card { break-inside: avoid; margin-bottom: 12px; gap: 8px; }
+.note-card .title { font-size: 15px; font-weight: 700; }
+.note-body { margin: 0; font-size: 13px; line-height: 1.5; opacity: .85; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.note-link { font-size: 13px; color: var(--c); font-weight: 600; }
+.note-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
+.note-acts { display: flex; gap: 6px; opacity: 0; transition: opacity .15s; }
+.note-card:hover .note-acts, .note-card:focus-within .note-acts { opacity: 1; }
+@media (hover: none) { .note-acts { opacity: 1; } }
+.hint.wide { max-width: 520px; margin: 40px auto; text-align: center; line-height: 1.6; }
+
+/* Chat: notes reply and the note/to-do flip */
+.note-reply { border-color: color-mix(in srgb, #C3B5FF 35%, transparent); }
+.note-reply .head { color: #C3B5FF; }
+.reply .item.archived > span:first-child { color: var(--muted); text-decoration: line-through; }
+.flip { margin-left: 8px; height: 20px; padding: 0 7px; border-radius: 10px; border: 1px solid var(--line2); background: transparent; color: var(--muted); font-size: 10px; font-weight: 700; opacity: 0; transition: opacity .15s; }
+.reply:hover .flip, .flip:focus { opacity: 1; }
+@media (hover: none) { .flip { opacity: 1; } }
+.flip:hover { color: var(--fg); border-color: var(--accent); }
+
+/* Picker with actions */
+.picker { flex-direction: column; align-items: stretch; gap: 8px; }
+.pick-row { display: flex; align-items: center; gap: 6px; }
+.pick-row.acts { border-top: 1px solid var(--line2); padding-top: 8px; }
+.picker .act { width: auto; height: 30px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line2); background: #000; color: var(--fg); font-size: 12px; font-weight: 600; }
+.picker .act:hover { border-color: var(--accent); }
+@media (max-width: 860px) { .seg button { padding: 0 8px; gap: 4px; } .seg button svg { display: none; } }

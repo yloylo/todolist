@@ -115,6 +115,30 @@ pub struct Task {
     /// Position inside its column. Lower comes first.
     #[serde(default)]
     pub order: f64,
+    /// A to-do or a note you sent yourself.
+    #[serde(default, skip_serializing_if = "Kind::is_task")]
+    pub kind: Kind,
+    /// The full text of a note (the title is its first line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Hidden from the board and notes, but kept (the chat still shows it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+/// What an item on the board is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Task,
+    Note,
+}
+
+impl Kind {
+    pub fn is_task(&self) -> bool {
+        *self == Kind::Task
+    }
 }
 
 impl Task {
@@ -131,6 +155,9 @@ impl Task {
             origin: Origin::Chat,
             source_event: None,
             order: 0.0,
+            kind: Kind::Task,
+            body: None,
+            archived: false,
         }
     }
 

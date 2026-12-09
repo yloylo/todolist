@@ -18,6 +18,8 @@
       image: (mxc) => invoke('image', { mxc }),
       setSmart: (enabled) => invoke('set_smart', { enabled }),
       setStyle: (style) => invoke('set_style', { style }),
+      setArchived: (id, archived) => invoke('set_archived', { id, archived }),
+      setKind: (id, kind) => invoke('set_kind', { id, kind }),
       on: (name, fn) => listen(name, (e) => fn(e.payload)),
     };
     return;
@@ -38,6 +40,10 @@
     { id: id(), title: 'Fix bike brakes', column: 'doing', priority: 'low', tags: ['home'], order: 2 },
     { id: id(), title: 'Tax form', column: 'done', priority: 'high', tags: ['finance'], order: 1 },
   ];
+  tasks.push(
+    { id: id(), title: 'Wifi at mom\'s is sunflower42', kind: 'note', column: 'todo', priority: 'low', tags: [], order: 9 },
+    { id: id(), title: 'Gift idea for Sam', body: 'Gift idea for Sam. Blue tulips and that ceramic mug from the market. Her birthday is in May.', kind: 'note', column: 'todo', priority: 'low', tags: [], color: '#FFA8D9', order: 10 },
+  );
   const messages = [
     { id: '$1', body: 'buy oat milk and eggs tomorrow', own: true, ts: Date.now() - 3e6,
       reply: { added: [{ title: 'Buy oat milk', due: tasks[1].due }, { title: 'Buy eggs', due: tasks[2].due }], moved: [], not_found: [] } },
@@ -60,6 +66,11 @@
   const VERBS = ['buy', 'get', 'call', 'email', 'fix', 'clean', 'book', 'pay', 'send', 'write', 'pick'];
   function demoParse(text) {
     const t = text.trim();
+    const note = t.match(/^(note to self|note|idea|thought|fyi)\s*[:\-]?\s+(.+)$/is);
+    if (note || /^https?:\/\/\S+$/.test(t) || (/\s(is|are|was)\s/i.test(t) && !/^(buy|call|fix|clean|pay|get|send|book|email|write)\b/i.test(t) && !/(done|finished)\.?$/i.test(t))) {
+      const body = note ? note[2] : t;
+      return { note: { title: body.split(/\.\s|\n/)[0].replace(/^./, (c) => c.toUpperCase()).slice(0, 60), body } };
+    }
     const done = t.match(/^(done with|finished|did|completed)\s+(the\s+)?(.+)$/i);
     if (done) return { done: done[3].split(/\s+and\s+|,/).map((s) => s.trim()) };
     let rest = t.replace(/,?\s*(it'?s\s+)?(urgent|asap)!?/i, '');
@@ -97,9 +108,15 @@
       await new Promise((r) => setTimeout(r, 900));
       const p = demoParse(text);
       const reply = { added: [], moved: [], not_found: [] };
+      if (p.note) {
+        const nid = id();
+        tasks.push({ id: nid, title: p.note.title, body: p.note.body, kind: 'note', column: 'todo', priority: 'low', tags: [], order: nextOrder('todo'), source_event: m.id });
+        reply.added.push({ id: nid, kind: 'note', title: p.note.title });
+      }
       (p.add || []).forEach((d) => {
-        tasks.push({ id: id(), title: d.title, column: 'todo', priority: d.priority, due: d.due, tags: [], order: nextOrder('todo') });
-        reply.added.push(d);
+        const tid = id();
+        tasks.push({ id: tid, title: d.title, column: 'todo', priority: d.priority, due: d.due, tags: [], order: nextOrder('todo'), source_event: m.id });
+        reply.added.push({ ...d, id: tid, kind: 'task' });
       });
       (p.done || []).forEach((q) => {
         const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
@@ -142,6 +159,8 @@
     setColor: async (tid, color) => { const t = tasks.find((x) => x.id === tid); if (t) { t.color = color || undefined; board(); } },
     image: async (mxc) => mxc,
     setSmart: async () => window.api.status(),
+    setArchived: async (tid, on) => { const t = tasks.find((x) => x.id === tid); if (t) { t.archived = on; board(); } },
+    setKind: async (tid, kind) => { const t = tasks.find((x) => x.id === tid); if (t) { t.kind = kind; board(); } },
     setStyle: async (s) => { style = { ...style, ...s }; return window.api.status(); },
     on: (name, fn) => { (handlers[name] = handlers[name] || []).push(fn); setTimeout(() => name === 'sync' && fn({ online: true }), 300); },
   };
