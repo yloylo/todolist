@@ -6,3 +6,4 @@ app/src-tauri/gen
 .env
 *.apk
 *.idsig
+app/ui/shots2/
