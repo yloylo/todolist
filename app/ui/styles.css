@@ -402,3 +402,49 @@ button.done-mark:hover::after { content: "↺"; font-size: 14px; font-weight: 80
 .room { overflow: hidden; }
 .room.door .room-name { white-space: normal; overflow-wrap: anywhere; }
 .room.door .room-tools { margin-left: 0; }
+
+/* ---------- View dropdown (replaces the tab row) ---------- */
+.viewpick { position: relative; }
+.view-btn { height: 40px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px 0 14px; border-radius: 20px; border: 1px solid var(--line2); background: #0A0A0A; color: var(--fg); font-size: 14px; font-weight: 700; }
+.view-btn:hover, .view-btn[aria-expanded="true"] { border-color: #444; background: #141414; }
+.view-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.view-btn #view-icon { display: inline-flex; color: var(--accent); }
+.view-btn .caret { color: var(--muted); transition: transform .2s; }
+.view-btn[aria-expanded="true"] .caret { transform: rotate(180deg); }
+.view-btn.dim { opacity: .5; }
+.view-menu { position: absolute; top: 46px; left: 0; z-index: 60; width: 280px; padding: 6px; border-radius: 18px; background: #0D0D0D; border: 1px solid var(--line2); box-shadow: 0 24px 60px rgba(0,0,0,.9); display: flex; flex-direction: column; gap: 2px; animation: menuin .16s var(--ease); }
+.view-menu[hidden] { display: none; }
+@keyframes menuin { from { opacity: 0; transform: translateY(-6px) scale(.98); } }
+.view-menu button { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 12px; border: 0; background: none; color: var(--fg); text-align: left; }
+.view-menu button:hover, .view-menu button:focus-visible { background: #1A1A1A; outline: none; }
+.view-menu button[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 14%, #000); }
+.view-menu button[aria-checked="true"] svg { color: var(--accent); }
+.view-menu svg { width: 20px; height: 20px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.view-menu span { display: flex; flex-direction: column; }
+.view-menu b { font-size: 14px; font-weight: 700; }
+.view-menu small { font-size: 12px; color: var(--muted); }
+.board-inner .columns { padding-top: 4px; }
+
+/* ---------- Notes side panel ---------- */
+#app { --notes-w: 360px; }
+#notes-panel { flex-shrink: 0; width: 0; overflow: hidden; transition: width .35s var(--ease); }
+.notes-open #notes-panel { width: var(--notes-w); }
+.notes-inner { width: var(--notes-w); height: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: #000; }
+.notes-inner .bar { height: 64px; border-bottom: 0; justify-content: flex-start; gap: 10px; }
+.notes-inner #note-count { font-size: 13px; }
+.notes-inner #close-notes { margin-left: auto; }
+.notes-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 24px; }
+.notes-scroll .notes { columns: 1; max-width: none; }
+.notes-scroll .hint { margin: 12px 4px; }
+/* All three open: the board gives up some width so the chat stays usable. */
+.board-open.notes-open { --board-w: clamp(480px, calc(100vw - 380px - var(--notes-w)), 800px); }
+.board-open.notes-open .board-inner { transition: width .35s var(--ease); }
+@media (max-width: 1180px) { #app { --notes-w: 300px; } }
+@media (max-width: 860px) {
+  #notes-panel { position: fixed; inset: 0; width: 100% !important; transform: translateX(100%); transition: transform .35s var(--ease); z-index: 12; }
+  .notes-open #notes-panel { transform: none; }
+  .notes-inner { width: 100%; border-left: 0; }
+  .view-menu { width: min(280px, calc(100vw - 32px)); }
+}
+@media (prefers-reduced-motion: reduce) { #notes-panel, .view-menu { transition: none; animation: none; } }
+@media (min-width: 861px) and (max-width: 1500px) { .board-open.notes-open .board-btn { padding: 0; width: 44px; justify-content: center; } .board-open.notes-open .board-btn .lbl { display: none; } }

@@ -21,6 +21,8 @@
   };
   // Desk became the default view in v2.
   if ((state.prefs.v || 1) < 2) { state.prefs.view = 'desk'; state.prefs.v = 2; }
+  // Notes moved out of the board into their own side panel in v3.
+  if (state.prefs.v < 3) { if (state.prefs.view === 'notes') { state.prefs.view = 'desk'; state.prefs.notes = true; } if (state.prefs.lastView === 'notes') state.prefs.lastView = 'desk'; state.prefs.v = 3; }
   let views = null;
   const V = () => views || (views = window.TodoViews({ state, esc, tileParts, rowHtml, dueLabel, moveTo, api, toast, renderBoard, taskById, live, CHECK }));
   const FREE = ['desk', 'orbit', 'house'];
@@ -280,29 +282,68 @@
     const box = $('#columns');
     box.classList.toggle('list-mode', view !== 'kanban' && !FREE.includes(view));
     box.classList.toggle('free-mode', FREE.includes(view));
-    box.innerHTML = V().has(view) ? V().render(view) : view === 'list' ? renderList() : view === 'notes' ? renderNotes() : view === 'archive' ? renderArchive() : renderKanban();
+    box.innerHTML = V().has(view) ? V().render(view) : view === 'list' ? renderList() : view === 'archive' ? renderArchive() : renderKanban();
     justDone = null; // the pop plays once
     const items = live();
     const open = items.filter((t) => t.column !== 'done').length;
     const notes = state.tasks.filter((t) => isNote(t) && !t.archived).length;
-    $('#task-count').textContent = view === 'notes' ? `${notes} note${notes === 1 ? '' : 's'}` : `${open} open · ${items.length - open} done`;
+    $('#task-count').textContent = `${open} open · ${items.length - open} done`;
+    $('#note-count').textContent = notes ? `${notes}` : '';
+    $('#toggle-notes').dataset.n = notes || '';
     const archived = state.tasks.filter((t) => t.archived).length;
     $('#open-archive').setAttribute('aria-pressed', String(view === 'archive'));
     $('#archive-count').textContent = archived ? archived : '';
-    $('#views').classList.toggle('dim', view === 'archive');
+    $('#view-btn').classList.toggle('dim', view === 'archive');
+    fillImages(box);
+    renderNotesPanel();
+  }
+  function renderNotesPanel() {
+    if (!state.prefs.notes) return; // drawn when the panel opens
+    const box = $('#notes-list');
+    box.innerHTML = renderNotes();
     fillImages(box);
   }
   function applyView() {
-    $$('#views button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.prefs.view)));
+    const v = state.prefs.view === 'archive' ? (state.prefs.lastView || 'desk') : state.prefs.view;
+    $$('#views [data-view]').forEach((b) => {
+      const on = b.dataset.view === v;
+      b.setAttribute('aria-checked', String(on));
+      if (on) { $('#view-icon').innerHTML = b.querySelector('svg').outerHTML; $('#view-name').textContent = b.querySelector('b').textContent; }
+    });
     renderBoard();
   }
   $('#open-archive').addEventListener('click', () => {
-    state.prefs.view = state.prefs.view === 'archive' ? (state.prefs.lastView || 'kanban') : 'archive';
+    state.prefs.view = state.prefs.view === 'archive' ? (state.prefs.lastView || 'desk') : 'archive';
     savePrefs(); applyView();
   });
-  $('#views').addEventListener('click', (e) => {
+  // View menu: a quick dropdown. Arrow keys move, Enter picks, Esc closes.
+  const viewMenu = $('#views');
+  function openViews(open) {
+    viewMenu.hidden = !open;
+    $('#view-btn').setAttribute('aria-expanded', String(open));
+    if (open) (viewMenu.querySelector('[aria-checked="true"]') || viewMenu.querySelector('button')).focus();
+  }
+  $('#view-btn').addEventListener('click', () => openViews(viewMenu.hidden));
+  viewMenu.addEventListener('click', (e) => {
     const v = e.target.closest('button')?.dataset.view;
-    if (v) { state.prefs.view = v; state.prefs.lastView = v; savePrefs(); applyView(); }
+    if (!v) return;
+    state.prefs.view = v; state.prefs.lastView = v; savePrefs(); openViews(false); applyView();
+    $('#view-btn').focus();
+  });
+  viewMenu.addEventListener('keydown', (e) => {
+    const all = [...viewMenu.querySelectorAll('button')];
+    const i = all.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); all[(i + 1) % all.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); all[(i - 1 + all.length) % all.length].focus(); }
+    else if (e.key === 'Escape') { openViews(false); $('#view-btn').focus(); }
+    else if (e.key === 'Tab') openViews(false);
+  });
+  document.addEventListener('pointerdown', (e) => { if (!viewMenu.hidden && !e.target.closest('.viewpick')) openViews(false); });
+  // Press V (outside a text field) to open the view menu.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'v' || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (!state.prefs.board || $('#main').hidden) return;
+    e.preventDefault(); openViews(true);
   });
 
   function celebrate(title) {
@@ -563,6 +604,24 @@
   $('#toggle-board').addEventListener('click', () => { state.prefs.board = !state.prefs.board; savePrefs(); applyBoardPref(); });
   $('#close-board').addEventListener('click', () => { state.prefs.board = false; savePrefs(); applyBoardPref(); });
 
+  // ---------- Notes panel (its own page on the right) ----------
+  function applyNotesPref() {
+    $('#app').classList.toggle('notes-open', !!state.prefs.notes);
+    $('#toggle-notes').setAttribute('aria-pressed', String(!!state.prefs.notes));
+    renderNotesPanel();
+    // Free views measure the board, so draw them again once it has its new width.
+    clearTimeout(applyNotesPref.t);
+    applyNotesPref.t = setTimeout(renderBoard, 380);
+  }
+  $('#toggle-notes').addEventListener('click', () => { state.prefs.notes = !state.prefs.notes; savePrefs(); applyNotesPref(); });
+  $('#close-notes').addEventListener('click', () => { state.prefs.notes = false; savePrefs(); applyNotesPref(); });
+  $('#notes-list').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.archive) archive(b.dataset.archive, true);
+    else if (b.dataset.kind) setKind(b.dataset.for, b.dataset.kind);
+  });
+
   // ---------- Search UI ----------
   function markCurrent() {
     const n = search.hits.length;
@@ -807,6 +866,7 @@
 
   applyAccent();
   applyBoardPref();
+  applyNotesPref();
   applyView();
   setSwitch($('#celebrate'), state.prefs.celebrate);
   syncComposer();
