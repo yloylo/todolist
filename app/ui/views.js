@@ -94,7 +94,7 @@ window.TodoViews = function (ctx) {
   function stickyHtml(t, at) {
     const p = tileParts(t);
     const rot = ((hash(t.id + 'r') * 6) - 3).toFixed(1);
-    return `<article class="tile sticky free" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%;--rot:${rot}deg" data-id="${esc(t.id)}">
+    return `<article class="tile sticky free${p.size}" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%;--rot:${rot}deg" data-id="${esc(t.id)}">
       <i class="tape" aria-hidden="true"></i>
       <div class="top"><span class="title">${esc(t.title)}</span>${p.more}${p.check}</div>
       ${p.sub ? `<span class="sub">${esc(p.sub)}</span>` : ''}
@@ -246,7 +246,7 @@ window.TodoViews = function (ctx) {
         deg += 11;
       }
       taken.push([x, y]);
-      return `<article class="tile orb free" style="--c:${p.c};--x:${x.toFixed(2)}%;--y:${y.toFixed(2)}%" data-id="${esc(t.id)}">${ringHtml(t, p.c)}<span class="title">${esc(t.title)}</span></article>`;
+      return `<article class="tile orb free${p.size}" style="--c:${p.c};--x:${x.toFixed(2)}%;--y:${y.toFixed(2)}%" data-id="${esc(t.id)}">${ringHtml(t, p.c)}<span class="title">${esc(t.title)}</span></article>`;
     }).join('');
     return `<div class="freeboard orbit-board" data-view="orbit"><div class="orbit">${rings}
       <div class="core" data-col="done" title="Drop here to finish">${CHECK}<b>Done · ${done}</b></div>${nodes}</div></div>`;
@@ -311,7 +311,7 @@ window.TodoViews = function (ctx) {
     const nodes = editRooms ? '' : open.map((t) => {
       const p = tileParts(t);
       const at = houseSpot(t, counts);
-      return `<article class="tile hpill free" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%" data-id="${esc(t.id)}">${ringHtml(t, p.c)}<span class="title">${esc(t.title)}</span></article>`;
+      return `<article class="tile hpill free${p.size}" style="--c:${p.c};left:${(at[0] * 100).toFixed(2)}%;top:${(at[1] * 100).toFixed(2)}%" data-id="${esc(t.id)}">${ringHtml(t, p.c)}<span class="title">${esc(t.title)}</span></article>`;
     }).join('');
     return `<div class="freeboard house-board${editRooms ? ' editing' : ''}" data-view="house">${rooms}${nodes}</div>`;
   }

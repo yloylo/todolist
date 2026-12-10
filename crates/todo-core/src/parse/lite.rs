@@ -191,7 +191,7 @@ fn parse_line(line: &str, now: NaiveDateTime) -> Vec<Intent> {
             rest.push(',');
         }
     }
-    let items = split_items(&rest);
+    let items = list_items(&rest);
     if items.is_empty() {
         return Vec::new();
     }
@@ -222,6 +222,29 @@ fn parse_line(line: &str, now: NaiveDateTime) -> Vec<Intent> {
         .collect()
 }
 
+/// Like [`split_items`], but only for a real list of short things:
+/// "oat milk and eggs, bread" is 3 tasks. A long sentence with a comma or
+/// "and" in it ("call the landlord and ask about the broken heater") stays
+/// one task. Put each task on its own line to split long ones.
+fn list_items(s: &str) -> Vec<String> {
+    let parts = split_items(s);
+    let short = |p: &String| p.split_whitespace().count() <= MAX_LIST_ITEM_WORDS;
+    if parts.len() <= 1 || parts.iter().all(short) {
+        return parts;
+    }
+    let whole = clean_item(s);
+    if whole.is_empty() { Vec::new() } else { vec![whole] }
+}
+
+/// The longest item (in words) that still counts as part of a list.
+const MAX_LIST_ITEM_WORDS: usize = 4;
+
+fn clean_item(p: &str) -> String {
+    let p = p.trim().trim_matches(|c: char| ".!,;:-".contains(c)).trim().to_string();
+    let p = p.strip_prefix("the ").map(str::to_string).unwrap_or(p);
+    p.strip_prefix("then ").map(str::to_string).unwrap_or(p)
+}
+
 /// Splits "oat milk and eggs, bread" into items, dropping empty and filler parts.
 fn split_items(s: &str) -> Vec<String> {
     let mut parts = vec![s.to_string()];
@@ -230,11 +253,7 @@ fn split_items(s: &str) -> Vec<String> {
     }
     parts
         .into_iter()
-        .map(|p| {
-            let p = p.trim().trim_matches(|c: char| ".!,;:-".contains(c)).trim().to_string();
-            let p = p.strip_prefix("the ").map(str::to_string).unwrap_or(p);
-            p.strip_prefix("then ").map(str::to_string).unwrap_or(p)
-        })
+        .map(|p| clean_item(&p))
         .filter(|p| !p.is_empty() && !URGENT_LEAD.contains(&p.to_lowercase().as_str()))
         .collect()
 }
@@ -532,6 +551,18 @@ mod tests {
         assert_eq!(v[1].due, Some(Due { date: d(12, 10), time: None }));
         assert_eq!(v[0].priority, Priority::Medium);
         assert_eq!(v[0].tags, vec!["errands"]);
+    }
+
+    #[test]
+    fn long_sentence_stays_one_task() {
+        let v = adds("call the landlord and ask him about the broken heater in the kitchen");
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].title, "Call the landlord and ask him about the broken heater in the kitchen");
+        let v = adds("pick up the trailer from the shop, check the tires and lights before the trip");
+        assert_eq!(v.len(), 1, "{v:?}");
+        // Short lists still split, and so do separate lines.
+        assert_eq!(adds("bread, butter and jam").len(), 3);
+        assert_eq!(adds("call the landlord about the heater\nbook flights to denver for march").len(), 2);
     }
 
     #[test]

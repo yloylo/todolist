@@ -34,6 +34,7 @@ pub fn build_prompt_styled(message: &str, now: NaiveDateTime, style: &Style) -> 
     format!(
         r#"You turn chat messages into to-do JSON. Today is {today}.
 Output only JSON: {{"tasks":[{{"title":str,"priority":"low"|"medium"|"high","due_date":"YYYY-MM-DD"|null,"due_time":"HH:MM"|null,"tags":[str]}}],"done":[str],"started":[str],"notes":[str]}}
+Split a message into several tasks only when it lists short separate things. A long sentence is one task, even with "and" or commas in it. Each line can be its own task.
 "done" lists tasks the user finished. "started" lists tasks the user began. "notes" keeps facts, ideas, links and thoughts that are not things to do (copy the text). Small talk gives empty lists.
 {rules}
 Message: buy oat milk and eggs tomorrow

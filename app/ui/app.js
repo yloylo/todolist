@@ -218,12 +218,15 @@
     const prio = { high: 'High', medium: 'Medium', low: 'Low' }[t.priority] || 'Low';
     const sub = [dueLabel(t.due), (t.tags || [])[0]].filter(Boolean).map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' · ');
     const agent = t.origin && t.origin.kind === 'agent';
-    const cls = `tile${done ? ' done' : ''}${agent ? ' agent' : ''}${t.id === justDone ? ' justdone' : ''}`;
+    // Long titles get smaller text, so the card stays tidy.
+    const len = [...(t.title || '')].length;
+    const size = len > 90 ? ' t-xl' : len > 45 ? ' t-l' : len > 24 ? ' t-m' : '';
+    const cls = `tile${done ? ' done' : ''}${agent ? ' agent' : ''}${t.id === justDone ? ' justdone' : ''}${size}`;
     const check = done
       ? `<button type="button" class="done-mark" aria-label="Mark ${esc(t.title)} not done" title="Not done yet" data-undo="${esc(t.id)}">${CHECK}</button>`
       : `<button type="button" class="check" aria-label="Mark ${esc(t.title)} done" data-done="${esc(t.id)}"></button>`;
     const more = `<button type="button" class="tile-more" data-more="${esc(t.id)}" aria-label="Options for ${esc(t.title)}" title="Options"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>`;
-    return { c, prio, sub, cls, check, more };
+    return { c, prio, sub, cls, check, more, size };
   }
   function tileHtml(t) {
     const p = tileParts(t);

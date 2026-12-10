@@ -89,7 +89,9 @@
     let due = null;
     if (/\btomorrow\b/i.test(rest)) { due = { date: day(1) }; rest = rest.replace(/\s*\btomorrow\b/i, ''); }
     if (/\btoday\b/i.test(rest)) { due = { date: day(0) }; rest = rest.replace(/\s*\btoday\b/i, ''); }
-    const parts = rest.split(/\s+and\s+|,\s*/).map((s) => s.trim()).filter(Boolean);
+    let parts = rest.split(/\s+and\s+|,\s*/).map((s) => s.trim()).filter(Boolean);
+    // Like the app: only a list of short things splits; a long sentence stays one task.
+    if (parts.length > 1 && parts.some((x) => x.split(/\s+/).length > 4)) parts = [rest.trim().replace(/[.!]+$/, '')];
     const verb = (parts[0] || '').split(' ')[0].toLowerCase();
     return {
       add: parts.map((p, i) => {
